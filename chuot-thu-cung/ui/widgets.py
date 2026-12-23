@@ -121,6 +121,16 @@ class AnimalCard(tk.Canvas):
 
         self.create_image(cx, halo_cy, image=self._image, anchor="center")
 
+        if self.animal.category == "mythical":
+            self.create_text(
+                16,
+                17,
+                text="✦",
+                fill=PALETTE["myth_gold"],
+                font=self._fonts["card_title"],
+                anchor="center",
+            )
+
         if self._active:
             badge_text = "Đang dùng"
             badge_w = max(72, self._fonts["badge"].measure(badge_text) + 16)

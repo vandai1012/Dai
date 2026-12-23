@@ -6,7 +6,16 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
-from core.animals import ANIMALS, DEFAULT_SIZE, PREVIEW_SIZES, SUPPORTED_SIZES, get_animal_by_id
+from core.animals import (
+    ANIMALS,
+    CATEGORY_CUTE,
+    CATEGORY_MYTHICAL,
+    DEFAULT_SIZE,
+    PREVIEW_SIZES,
+    SUPPORTED_SIZES,
+    get_animal_by_id,
+    get_animals_by_category,
+)
 from core.paths import get_icon_ico_path, get_icon_png_path, get_preview_path
 from core.win_cursor import WinCursorManager
 
@@ -15,7 +24,7 @@ from .widgets import AnimalCard, CursorTestPad
 
 
 class CuteCursorApp:
-    """Ứng dụng desktop Windows đổi con trỏ chuột với 10 mẫu động vật dễ thương."""
+    """Ứng dụng desktop Windows đổi con trỏ chuột với 10 thú cưng & 5 linh thú huyền thoại."""
 
     def __init__(
         self,
@@ -42,6 +51,8 @@ class CuteCursorApp:
 
         state = self.manager.load_state()
         self._selected_id: str = state.active_animal_id or ANIMALS[0].id
+        selected_animal = get_animal_by_id(self._selected_id) or ANIMALS[0]
+        self._category: str = selected_animal.category
         self._active_id: str | None = state.active_animal_id
         self._active_custom_name: str | None = (
             Path(state.custom_cur_path).name if state.custom_cur_path else None
@@ -51,6 +62,8 @@ class CuteCursorApp:
         self._persist_var = tk.BooleanVar(master=self.root, value=state.persist)
 
         self._cards: dict[str, AnimalCard] = {}
+        self._category_buttons: dict[str, RoundedButton] = {}
+        self._gallery_frames: dict[str, tk.Frame] = {}
         self._size_buttons: dict[int, RoundedButton] = {}
         self._scope_buttons: dict[str, RoundedButton] = {}
 
@@ -59,6 +72,7 @@ class CuteCursorApp:
         self._build_studio()
         self._bind_shortcuts()
 
+        self.switch_category(self._category, auto_select=False)
         self._refresh_all()
         if not self.manager.is_windows_native:
             self._set_feedback(
@@ -67,7 +81,7 @@ class CuteCursorApp:
             )
         else:
             self._set_feedback(
-                "Chọn một bé thú cưng ở trên rồi bấm “Áp dụng ngay” (hoặc nhấp đúp vào thẻ).",
+                "Chọn một bé thú cưng hoặc linh thú rồi bấm “Áp dụng ngay” (hoặc nhấp đúp vào thẻ).",
                 kind="info",
             )
 
@@ -107,11 +121,14 @@ class CuteCursorApp:
                     pass
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.root, bg=PALETTE["bg_app"], padx=24, pady=16)
+        header = tk.Frame(self.root, bg=PALETTE["bg_app"], padx=24, pady=15)
         header.pack(fill="x")
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(1, weight=0)
+        header.grid_columnconfigure(2, weight=1)
 
         left = tk.Frame(header, bg=PALETTE["bg_app"])
-        left.pack(side="left", fill="y")
+        left.grid(row=0, column=0, sticky="w")
 
         title_row = tk.Frame(left, bg=PALETTE["bg_app"])
         title_row.pack(anchor="w")
@@ -119,7 +136,7 @@ class CuteCursorApp:
         if self._icon_photo is not None:
             mini = self._icon_photo.subsample(4, 4)
             self._header_icon = mini
-            tk.Label(title_row, image=mini, bg=PALETTE["bg_app"]).pack(side="left", padx=(0, 10))
+            tk.Label(title_row, image=mini, bg=PALETTE["bg_app"]).pack(side="left", padx=(0, 9))
 
         tk.Label(
             title_row,
@@ -131,21 +148,54 @@ class CuteCursorApp:
 
         tk.Label(
             left,
-            text="10 mẫu mũi tên chuột động vật dễ thương cho Windows",
+            text="15 mẫu động vật & linh thú huyền thoại",
             font=self.fonts["small"],
             fg=PALETTE["text_muted"],
             bg=PALETTE["bg_app"],
         ).pack(anchor="w", pady=(2, 0))
 
+        # Thanh chuyển nhóm ở giữa header (không tốn thêm chiều cao cửa sổ)
+        nav_pill = tk.Frame(
+            header,
+            bg=PALETTE["bg_input"],
+            highlightbackground=PALETTE["border"],
+            highlightthickness=1,
+            padx=4,
+            pady=4,
+        )
+        nav_pill.grid(row=0, column=1, padx=10)
+
+        cute_count = len(get_animals_by_category(CATEGORY_CUTE))
+        myth_count = len(get_animals_by_category(CATEGORY_MYTHICAL))
+        tab_defs = (
+            (CATEGORY_CUTE, f"Thú cưng ({cute_count})"),
+            (CATEGORY_MYTHICAL, f"✦ Huyền thoại ({myth_count})"),
+        )
+        for key, label in tab_defs:
+            btn = RoundedButton(
+                nav_pill,
+                text=label,
+                command=lambda k=key: self.switch_category(k),
+                variant="chip",
+                font=self.fonts["chip"],
+                width=126 if key == CATEGORY_CUTE else 146,
+                height=31,
+                radius=8,
+                pad_x=18,
+                parent_bg=PALETTE["bg_input"],
+            )
+            btn.pack(side="left", padx=2)
+            self._category_buttons[key] = btn
+
         self._status_canvas = tk.Canvas(
             header,
-            width=260,
-            height=34,
+            width=210,
+            height=32,
             bg=PALETTE["bg_app"],
             highlightthickness=0,
             bd=0,
         )
-        self._status_canvas.pack(side="right", pady=6)
+        self._status_canvas.grid(row=0, column=2, sticky="e")
 
     def _render_status_pill(self) -> None:
         if not self.manager.is_windows_native:
@@ -179,18 +229,21 @@ class CuteCursorApp:
         )
 
     def _build_gallery(self) -> None:
-        wrapper = tk.Frame(self.root, bg=PALETTE["bg_app"], padx=20)
-        wrapper.pack(fill="x")
+        # Cố định chiều cao vùng lưới (332px) để chuyển tab mượt không giật giao diện
+        self._gallery_container = tk.Frame(self.root, bg=PALETTE["bg_app"], height=332, padx=20)
+        self._gallery_container.pack(fill="x")
+        self._gallery_container.pack_propagate(False)
 
-        cols = 5
-        for c in range(cols):
-            wrapper.grid_columnconfigure(c, weight=1, uniform="animal_col")
+        # Tab 1: Lưới 5×2 cho 10 thú cưng
+        cute_frame = tk.Frame(self._gallery_container, bg=PALETTE["bg_app"])
+        for c in range(5):
+            cute_frame.grid_columnconfigure(c, weight=1, uniform="animal_col")
 
-        for idx, animal in enumerate(ANIMALS):
-            row = idx // cols
-            col = idx % cols
+        for idx, animal in enumerate(get_animals_by_category(CATEGORY_CUTE)):
+            row = idx // 5
+            col = idx % 5
             card = AnimalCard(
-                wrapper,
+                cute_frame,
                 animal=animal,
                 image=self._images[(animal.id, 80)],
                 fonts=self.fonts,
@@ -200,6 +253,121 @@ class CuteCursorApp:
             )
             card.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
             self._cards[animal.id] = card
+        self._gallery_frames[CATEGORY_CUTE] = cute_frame
+
+        # Tab 2: Hàng 5×1 cho 5 linh thú huyền thoại + thẻ giới thiệu nổi bật ở hàng dưới
+        myth_frame = tk.Frame(self._gallery_container, bg=PALETTE["bg_app"])
+        for c in range(5):
+            myth_frame.grid_columnconfigure(c, weight=1, uniform="myth_col")
+
+        for idx, animal in enumerate(get_animals_by_category(CATEGORY_MYTHICAL)):
+            card = AnimalCard(
+                myth_frame,
+                animal=animal,
+                image=self._images[(animal.id, 80)],
+                fonts=self.fonts,
+                on_select=self.select_animal,
+                on_apply=lambda aid: self.apply_selected(aid),
+                parent_bg=PALETTE["bg_app"],
+            )
+            card.grid(row=0, column=idx, padx=5, pady=5, sticky="nsew")
+            self._cards[animal.id] = card
+
+        # Thẻ giới thiệu linh thú huyền thoại đang chọn (lấp gọn hàng 2, cân bằng với tab Thú cưng)
+        showcase = tk.Frame(
+            myth_frame,
+            bg=PALETTE["myth_bg"],
+            highlightbackground=PALETTE["myth_border"],
+            highlightthickness=1,
+            height=154,
+            padx=22,
+            pady=14,
+        )
+        showcase.grid(row=1, column=0, columnspan=5, padx=5, pady=5, sticky="nsew")
+        showcase.pack_propagate(False)
+        self._myth_showcase = showcase
+
+        self._myth_emblem = tk.Canvas(
+            showcase,
+            width=116,
+            height=116,
+            bg=PALETTE["myth_bg"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self._myth_emblem.pack(side="left", padx=(4, 22))
+
+        info_col = tk.Frame(showcase, bg=PALETTE["myth_bg"])
+        info_col.pack(side="left", fill="both", expand=True, pady=6)
+
+        tk.Label(
+            info_col,
+            text="✦  BỘ SƯU TẬP LINH THÚ HUYỀN THOẠI",
+            font=self.fonts["small_bold"],
+            fg=PALETTE["myth_gold"],
+            bg=PALETTE["myth_bg"],
+            anchor="w",
+        ).pack(anchor="w")
+
+        title_line = tk.Frame(info_col, bg=PALETTE["myth_bg"])
+        title_line.pack(anchor="w", pady=(3, 4))
+
+        self._myth_name_lbl = tk.Label(
+            title_line,
+            text="",
+            font=self.fonts["app_title"],
+            fg=PALETTE["myth_text"],
+            bg=PALETTE["myth_bg"],
+        )
+        self._myth_name_lbl.pack(side="left")
+
+        self._myth_tag_lbl = tk.Label(
+            title_line,
+            text="",
+            font=self.fonts["body_bold"],
+            fg=PALETTE["myth_accent"],
+            bg=PALETTE["myth_bg"],
+        )
+        self._myth_tag_lbl.pack(side="left", padx=(12, 0), pady=(3, 0))
+
+        self._myth_desc_lbl = tk.Label(
+            info_col,
+            text="",
+            font=self.fonts["body"],
+            fg=PALETTE["text_secondary"],
+            bg=PALETTE["myth_bg"],
+            anchor="w",
+            justify="left",
+            wraplength=700,
+        )
+        self._myth_desc_lbl.pack(fill="x", anchor="w")
+
+        tk.Label(
+            info_col,
+            text="Mẹo: Nhấp đúp vào bất kỳ linh thú nào để đổi con trỏ ngay — hỗ trợ đầy đủ 32 / 48 / 64px.",
+            font=self.fonts["small"],
+            fg=PALETTE["text_muted"],
+            bg=PALETTE["myth_bg"],
+            anchor="w",
+        ).pack(anchor="w", pady=(8, 0))
+
+        self._gallery_frames[CATEGORY_MYTHICAL] = myth_frame
+
+    def _update_myth_showcase(self, animal_id: str) -> None:
+        animal = get_animal_by_id(animal_id)
+        if animal is None or animal.category != CATEGORY_MYTHICAL:
+            animal = get_animals_by_category(CATEGORY_MYTHICAL)[0]
+
+        img = self._images[(animal.id, 80)]
+        self._myth_emblem.delete("all")
+        self._myth_emblem.create_oval(
+            4, 4, 112, 112, fill=animal.card_bg, outline=animal.accent, width=2.4
+        )
+        self._myth_emblem.create_oval(14, 14, 102, 102, fill="#111827", outline="")
+        self._myth_emblem.create_image(58, 58, image=img, anchor="center")
+        self._myth_name_lbl.configure(text=animal.name, fg=PALETTE["text_primary"])
+        self._myth_tag_lbl.configure(text=f"·  {animal.tagline}", fg=animal.accent)
+        self._myth_desc_lbl.configure(text=animal.description)
 
     def _build_studio(self) -> None:
         # Đóng gói thanh gợi ý phím tắt trước để luôn dành chỗ hiển thị ở đáy cửa sổ
@@ -207,7 +375,7 @@ class CuteCursorApp:
         footer.pack(fill="x", side="bottom")
         tk.Label(
             footer,
-            text="Phím tắt: ← → ↑ ↓ Chọn bé thú  ·  Enter Áp dụng ngay  ·  Space Ngẫu nhiên  ·  R Khôi phục mặc định  ·  Nhấp đúp để đổi nhanh",
+            text="Phím tắt: 1/2 Đổi nhóm  ·  ← → ↑ ↓ Chọn mẫu  ·  Enter Áp dụng  ·  Space Ngẫu nhiên  ·  R Mặc định",
             font=self.fonts["small"],
             fg=PALETTE["text_muted"],
             bg=PALETTE["bg_app"],
@@ -387,7 +555,7 @@ class CuteCursorApp:
 
         self.export_all_btn = RoundedButton(
             util_row,
-            text="Xuất cả 10 mẫu",
+            text=f"Xuất cả {len(ANIMALS)} mẫu",
             command=self.export_all_cursors,
             variant="secondary",
             font=self.fonts["small_bold"],
@@ -443,16 +611,45 @@ class CuteCursorApp:
         self.root.bind("<Down>", lambda _e: self._move_selection(5))
         self.root.bind("<Return>", lambda _e: self.apply_selected())
         self.root.bind("<space>", lambda _e: self.pick_random())
+        self.root.bind("<Key-1>", lambda _e: self.switch_category(CATEGORY_CUTE))
+        self.root.bind("<Key-2>", lambda _e: self.switch_category(CATEGORY_MYTHICAL))
         self.root.bind("<Key-r>", lambda _e: self.restore_default())
         self.root.bind("<Key-R>", lambda _e: self.restore_default())
 
+    def switch_category(self, category: str, auto_select: bool = True) -> None:
+        if category not in self._gallery_frames:
+            return
+        self._category = category
+        for key, frame in self._gallery_frames.items():
+            if key == category:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+
+        if auto_select:
+            current = get_animal_by_id(self._selected_id)
+            if current is None or current.category != category:
+                group = get_animals_by_category(category)
+                if group:
+                    self._selected_id = group[0].id
+
+        self._refresh_all()
+
     def _move_selection(self, delta: int) -> None:
-        ids = [animal.id for animal in ANIMALS]
+        group = get_animals_by_category(self._category)
+        if not group:
+            return
+        ids = [animal.id for animal in group]
         try:
             idx = ids.index(self._selected_id)
         except ValueError:
             idx = 0
-        next_idx = (idx + delta) % len(ids)
+        # Nhóm huyền thoại chỉ có 1 hàng ngang nên giữ mũi tên trái/phải mượt mà
+        if len(ids) <= 5 and abs(delta) == 5:
+            step = -1 if delta < 0 else 1
+        else:
+            step = delta
+        next_idx = (idx + step) % len(ids)
         self.select_animal(ids[next_idx])
 
     def _set_feedback(self, message: str, kind: str = "info") -> None:
@@ -471,6 +668,12 @@ class CuteCursorApp:
             card.set_selected(animal_id == self._selected_id)
             card.set_active(animal_id == self._active_id)
 
+        for key, btn in self._category_buttons.items():
+            if key == self._category:
+                btn.set_variant("myth_active" if key == CATEGORY_MYTHICAL else "chip_active")
+            else:
+                btn.set_variant("chip")
+
         for size, btn in self._size_buttons.items():
             btn.set_variant("chip_active" if size == self._size else "chip")
 
@@ -480,13 +683,18 @@ class CuteCursorApp:
         selected = get_animal_by_id(self._selected_id) or ANIMALS[0]
         img = self._images[(selected.id, self._size)]
         self.test_pad.set_cursor(selected.name, selected.description, self._size, img)
+        self._update_myth_showcase(selected.id)
         self._render_status_pill()
 
     def select_animal(self, animal_id: str) -> None:
-        if get_animal_by_id(animal_id) is None:
+        animal = get_animal_by_id(animal_id)
+        if animal is None:
             return
         self._selected_id = animal_id
-        self._refresh_all()
+        if animal.category != self._category:
+            self.switch_category(animal.category, auto_select=False)
+        else:
+            self._refresh_all()
 
     def set_size(self, size: int) -> None:
         if size not in SUPPORTED_SIZES:
@@ -506,7 +714,8 @@ class CuteCursorApp:
         self.select_animal(chosen)
         animal = get_animal_by_id(chosen)
         if animal:
-            self._set_feedback(f"Gợi ý hôm nay: {animal.name} — {animal.tagline}! Nhấn “Áp dụng ngay” để thử.", kind="info")
+            prefix = "✦ " if animal.category == CATEGORY_MYTHICAL else ""
+            self._set_feedback(f"Gợi ý hôm nay: {prefix}{animal.name} — {animal.tagline}! Nhấn “Áp dụng ngay” để thử.", kind="info")
 
     def apply_selected(self, animal_id: str | None = None) -> None:
         target_id = animal_id or self._selected_id
@@ -559,9 +768,10 @@ class CuteCursorApp:
             messagebox.showerror("Lỗi xuất file", str(exc), parent=self.root)
 
     def export_all_cursors(self) -> None:
+        count = len(ANIMALS)
         dest_dir = filedialog.askdirectory(
             parent=self.root,
-            title=f"Chọn thư mục lưu 10 file .cur ({self._size}px)",
+            title=f"Chọn thư mục lưu {count} file .cur ({self._size}px)",
         )
         if not dest_dir:
             return
@@ -572,7 +782,7 @@ class CuteCursorApp:
                 kind="success",
             )
         except Exception as exc:  # noqa: BLE001
-            self._set_feedback(f"Không thể xuất bộ 10 file .cur: {exc}", kind="error")
+            self._set_feedback(f"Không thể xuất bộ {count} file .cur: {exc}", kind="error")
             messagebox.showerror("Lỗi xuất file", str(exc), parent=self.root)
 
     def apply_custom_file(self) -> None:

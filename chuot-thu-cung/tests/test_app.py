@@ -15,10 +15,13 @@ import zlib
 
 from core.animals import (
     ANIMALS,
+    CATEGORY_CUTE,
+    CATEGORY_MYTHICAL,
     DEFAULT_SIZE,
     PREVIEW_SIZES,
     SUPPORTED_SIZES,
     get_animal_by_id,
+    get_animals_by_category,
     hotspot_for_size,
 )
 from core.cur_format import (
@@ -88,8 +91,10 @@ class FakeWin32Adapter:
 
 
 class TestAnimalsCatalog(unittest.TestCase):
-    def test_ten_unique_animals(self) -> None:
-        self.assertEqual(len(ANIMALS), 10)
+    def test_fifteen_unique_animals_and_categories(self) -> None:
+        self.assertEqual(len(ANIMALS), 15)
+        self.assertEqual(len(get_animals_by_category(CATEGORY_CUTE)), 10)
+        self.assertEqual(len(get_animals_by_category(CATEGORY_MYTHICAL)), 5)
         ids = [a.id for a in ANIMALS]
         self.assertEqual(len(ids), len(set(ids)))
 
@@ -97,6 +102,7 @@ class TestAnimalsCatalog(unittest.TestCase):
             self.assertTrue(animal.name.strip())
             self.assertTrue(animal.tagline.strip())
             self.assertTrue(animal.description.strip())
+            self.assertIn(animal.category, (CATEGORY_CUTE, CATEGORY_MYTHICAL))
             self.assertRegex(animal.accent, HEX_COLOR_RE)
             self.assertRegex(animal.card_bg, HEX_COLOR_RE)
             self.assertRegex(animal.pointer_color, HEX_COLOR_RE)
@@ -333,16 +339,16 @@ class TestWinCursorManager(unittest.TestCase):
             from core.win_cursor import NullCursorAdapter
 
             mgr = WinCursorManager(user_data_dir=tmp_path / "data", adapter=NullCursorAdapter())
-            res = mgr.apply_animal("tho_hong", size=DEFAULT_SIZE)
+            res = mgr.apply_animal("rong_con", size=DEFAULT_SIZE)
             self.assertTrue(res.ok)
             self.assertTrue(res.simulated)
-            self.assertEqual(mgr.load_state().active_animal_id, "tho_hong")
+            self.assertEqual(mgr.load_state().active_animal_id, "rong_con")
 
             single_out = mgr.export_cursor("tho_hong", 48, tmp_path / "out" / "bunny.cur")
             self.assertEqual(validate_cur_file(single_out).width, 48)
 
             all_out = mgr.export_all_cursors(64, tmp_path / "pack64")
-            self.assertEqual(len(all_out), 10)
+            self.assertEqual(len(all_out), 15)
             for p in all_out:
                 self.assertEqual(validate_cur_file(p).width, 64)
 
@@ -354,6 +360,27 @@ class TestWinCursorManager(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("DISPLAY"), "Cần DISPLAY để chạy smoke test GUI")
 class TestGuiSmoke(unittest.TestCase):
+    def _assert_cards_layout(self, cards: list[Any], win_w: int) -> None:
+        boxes: list[tuple[str, int, int, int, int]] = []
+        for card in cards:
+            self.assertTrue(card.winfo_ismapped(), f"Thẻ {card.animal.id} chưa được hiển thị")
+            x1 = card.winfo_x()
+            y1 = card.winfo_y()
+            w = card.winfo_width()
+            h = card.winfo_height()
+            self.assertGreater(w, 100)
+            self.assertGreater(h, 100)
+            self.assertGreaterEqual(x1, 0)
+            self.assertLessEqual(x1 + w, win_w)
+            boxes.append((card.animal.id, x1, y1, x1 + w, y1 + h))
+
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                _, ax1, ay1, ax2, ay2 = boxes[i]
+                _, bx1, by1, bx2, by2 = boxes[j]
+                overlap = ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1
+                self.assertFalse(overlap, f"Thẻ {boxes[i][0]} và {boxes[j][0]} bị chồng lấn")
+
     def test_full_gui_interactions(self) -> None:
         from ui.app import CuteCursorApp
 
@@ -366,31 +393,30 @@ class TestGuiSmoke(unittest.TestCase):
                 root.update()
 
                 win_w = root.winfo_width()
-                win_h = root.winfo_height()
-                self.assertEqual(len(app._cards), 10)
+                self.assertEqual(len(app._cards), 15)
 
-                # Kiểm tra cả 10 thẻ hiển thị đầy đủ, không bị cắt hay chồng lấn
-                boxes: list[tuple[str, int, int, int, int]] = []
-                for animal_id, card in app._cards.items():
-                    self.assertTrue(card.winfo_ismapped())
-                    x1 = card.winfo_x()
-                    y1 = card.winfo_y()
-                    w = card.winfo_width()
-                    h = card.winfo_height()
-                    self.assertGreater(w, 100)
-                    self.assertGreater(h, 100)
-                    self.assertGreaterEqual(x1, 0)
-                    self.assertLessEqual(x1 + w, win_w)
-                    boxes.append((animal_id, x1, y1, x1 + w, y1 + h))
+                # Tab 1: Thú cưng (10)
+                cute_cards = [app._cards[a.id] for a in get_animals_by_category(CATEGORY_CUTE)]
+                self._assert_cards_layout(cute_cards, win_w)
 
-                for i in range(len(boxes)):
-                    for j in range(i + 1, len(boxes)):
-                        _, ax1, ay1, ax2, ay2 = boxes[i]
-                        _, bx1, by1, bx2, by2 = boxes[j]
-                        overlap = ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1
-                        self.assertFalse(overlap, f"Thẻ {boxes[i][0]} và {boxes[j][0]} bị chồng lấn")
+                # Tab 2: Huyền thoại (5) + thẻ giới thiệu
+                app.switch_category(CATEGORY_MYTHICAL)
+                root.update_idletasks()
+                root.update()
+                myth_cards = [app._cards[a.id] for a in get_animals_by_category(CATEGORY_MYTHICAL)]
+                self._assert_cards_layout(myth_cards, win_w)
+                self.assertTrue(app._myth_showcase.winfo_ismapped())
 
-                # Chọn động vật, đổi kích thước, phạm vi và phím mũi tên
+                app.select_animal("ky_lan")
+                self.assertEqual(app._myth_name_lbl.cget("text"), "Kỳ Lân")
+                app.select_animal("bach_ho")
+                self.assertEqual(app._myth_name_lbl.cget("text"), "Bạch Hổ")
+                app.apply_selected("rong_con")
+                self.assertEqual(app._active_id, "rong_con")
+
+                # Quay lại tab Thú cưng và kiểm tra chọn + phím mũi tên + ngẫu nhiên
+                app.switch_category(CATEGORY_CUTE)
+                root.update()
                 app.select_animal("capybara")
                 app.set_size(64)
                 app.set_scope("arrow_and_hand")
@@ -411,9 +437,6 @@ class TestGuiSmoke(unittest.TestCase):
                 app.test_pad._on_release(type("E", (), {"x": cx, "y": cy})())
                 self.assertEqual(app.test_pad.hit_count, 1)
 
-                # Áp dụng và khôi phục
-                app.apply_selected("meo_cam")
-                self.assertEqual(app._active_id, "meo_cam")
                 app.restore_default()
                 self.assertIsNone(app._active_id)
                 root.update()

@@ -684,6 +684,302 @@ def _draw_capybara(canvas: Image.Image) -> None:
     _draw_w_smile(d, cx, cy + 42, span=20, drop=11, width=6, color=INK)
 
 
+# ---------------------------------------------------------------------------
+# 5 hàm vẽ chibi cho 5 linh thú huyền thoại dễ thương
+# ---------------------------------------------------------------------------
+
+
+def _draw_rong_con(canvas: Image.Image) -> None:
+    d = ImageDraw.Draw(canvas)
+    jade = (52, 211, 153, 255)
+    jade_deep = (16, 163, 127, 255)
+    jade_hi = (167, 243, 208, 210)
+    belly = (232, 255, 242, 255)
+    gold = (250, 204, 21, 255)
+    gold_deep = (217, 149, 10, 255)
+    gold_hi = (254, 249, 195, 220)
+    cx, cy = 300, 324
+
+    # Hai sừng vàng cong uy nghiêm trên đỉnh đầu
+    left_horn = [(242, 222), (218, 162), (188, 142), (236, 152), (268, 204)]
+    right_horn = [(358, 222), (382, 162), (412, 142), (364, 152), (332, 204)]
+    _draw_rounded_triangle_poly(d, left_horn, gold, INK, stroke=20)
+    _draw_rounded_triangle_poly(d, right_horn, gold, INK, stroke=20)
+    d.line([(218, 168), (242, 184)], fill=gold_deep, width=7)
+    d.line([(382, 168), (358, 184)], fill=gold_deep, width=7)
+    d.line([(229, 190), (252, 202)], fill=gold_deep, width=6)
+    d.line([(371, 190), (348, 202)], fill=gold_deep, width=6)
+
+    # Hai tai rồng nhọn kiểu vây mềm hai bên
+    left_ear = [(202, 266), (138, 232), (168, 306)]
+    right_ear = [(398, 266), (462, 232), (432, 306)]
+    _draw_rounded_triangle_poly(d, left_ear, jade_deep, INK, stroke=20)
+    _draw_rounded_triangle_poly(d, right_ear, jade_deep, INK, stroke=20)
+    _draw_inner_rounded_poly(d, [(194, 272), (156, 250), (174, 294)], gold, stroke=8)
+    _draw_inner_rounded_poly(d, [(406, 272), (444, 250), (426, 294)], gold, stroke=8)
+
+    # Đầu rồng xanh ngọc tròn bầu bĩnh
+    d.ellipse(_ellipse_box(cx, cy, 138, 114), fill=jade, outline=INK, width=12)
+    d.arc(_ellipse_box(cx, cy - 6, 120, 96), 218, 322, fill=jade_hi, width=12)
+
+    # Bờm vảy nhỏ xinh trên đỉnh đầu
+    d.ellipse(_ellipse_box(cx - 14, cy - 110, 14, 18), fill=gold, outline=INK, width=8)
+    d.ellipse(_ellipse_box(cx + 14, cy - 108, 13, 16), fill=gold, outline=INK, width=8)
+
+    # Mõm/cằm xanh bạc hà sáng dịu
+    d.ellipse(_ellipse_box(cx, cy + 48, 92, 50), fill=belly)
+
+    # Viên ngọc vàng hình thoi giữa trán
+    gem = [(cx, cy - 78), (cx + 16, cy - 54), (cx, cy - 30), (cx - 16, cy - 54)]
+    _draw_rounded_triangle_poly(d, gem, gold, INK, stroke=10)
+    d.ellipse(_ellipse_box(cx - 4, cy - 60, 5, 6), fill=gold_hi)
+
+    # Má hồng
+    _draw_blush(canvas, cx - 82, cy + 20, 27, 15, BLUSH_CORAL)
+    _draw_blush(canvas, cx + 82, cy + 20, 27, 15, BLUSH_CORAL)
+    d = ImageDraw.Draw(canvas)
+
+    # Mắt kawaii long lanh
+    _draw_kawaii_eye(d, cx - 52, cy - 4, 21, 23, iris_color=(28, 42, 38, 255), warm_glow=(52, 211, 153, 175))
+    _draw_kawaii_eye(d, cx + 52, cy - 4, 21, 23, iris_color=(28, 42, 38, 255), warm_glow=(52, 211, 153, 175))
+
+    # Hai lỗ mũi rồng nhỏ xíu + miệng cười kèm 2 răng nanh chibi
+    d.ellipse(_ellipse_box(cx - 14, cy + 22, 6, 5), fill=jade_deep)
+    d.ellipse(_ellipse_box(cx + 14, cy + 22, 6, 5), fill=jade_deep)
+    d.arc(_ellipse_box(cx, cy + 16, 48, 34), 16, 164, fill=INK, width=7)
+    d.polygon([(cx - 24, cy + 44), (cx - 15, cy + 60), (cx - 6, cy + 48)], fill=WHITE, outline=INK, width=4)
+    d.polygon([(cx + 24, cy + 44), (cx + 15, cy + 60), (cx + 6, cy + 48)], fill=WHITE, outline=INK, width=4)
+
+
+def _draw_ky_lan(canvas: Image.Image) -> None:
+    d = ImageDraw.Draw(canvas)
+    pearl = (255, 250, 255, 255)
+    muzzle = (255, 228, 244, 255)
+    mane_pink = (244, 114, 182, 255)
+    mane_sky = (56, 189, 248, 255)
+    mane_purple = (192, 132, 252, 255)
+    gold = (253, 224, 71, 255)
+    gold_stripe = (245, 158, 11, 255)
+    cx, cy = 300, 332
+
+    # Bờm tóc cầu vồng xòe nhẹ hai bên sau đầu
+    _draw_rotated_ellipse(canvas, cx - 122, cy + 10, 44, 62, 24, mane_sky, outline=INK, width=11)
+    _draw_rotated_ellipse(canvas, cx + 122, cy + 10, 44, 62, -24, mane_purple, outline=INK, width=11)
+
+    # Hai tai trắng viền hồng nhọn xinh
+    d = ImageDraw.Draw(canvas)
+    left_ear = [(202, 266), (178, 168), (264, 214)]
+    right_ear = [(336, 214), (422, 168), (398, 266)]
+    _draw_rounded_triangle_poly(d, left_ear, pearl, INK, stroke=22)
+    _draw_rounded_triangle_poly(d, right_ear, pearl, INK, stroke=22)
+    _draw_inner_rounded_poly(d, [(212, 250), (196, 192), (248, 220)], PINK_INNER, stroke=9)
+    _draw_inner_rounded_poly(d, [(352, 220), (404, 192), (388, 250)], PINK_INNER, stroke=9)
+
+    # Chiếc sừng xoắn vàng rực rỡ ngay chính giữa trán
+    horn = [(cx - 28, cy - 92), (cx, cy - 208), (cx + 28, cy - 92)]
+    _draw_rounded_triangle_poly(d, horn, gold, INK, stroke=20)
+    # Vạch xoắn sừng
+    d.line([(cx - 18, cy - 118), (cx + 22, cy - 104)], fill=gold_stripe, width=9)
+    d.line([(cx - 12, cy - 148), (cx + 16, cy - 134)], fill=gold_stripe, width=8)
+    d.line([(cx - 6, cy - 176), (cx + 10, cy - 166)], fill=gold_stripe, width=7)
+
+    # Đầu tròn trắng ngọc mộng mơ
+    d.ellipse(_ellipse_box(cx, cy, 134, 114), fill=pearl, outline=INK, width=12)
+
+    # Mõm hồng phấn pastel nhẹ nhàng
+    d.ellipse(_ellipse_box(cx, cy + 48, 86, 48), fill=muzzle)
+
+    # Mái tóc cầu vồng 3 lớp bồng bềnh trước trán
+    _draw_rotated_ellipse(canvas, cx - 50, cy - 72, 46, 28, 24, mane_pink, outline=INK, width=10)
+    _draw_rotated_ellipse(canvas, cx + 48, cy - 72, 46, 28, -24, mane_sky, outline=INK, width=10)
+    _draw_rotated_ellipse(canvas, cx, cy - 82, 44, 28, 4, mane_purple, outline=INK, width=10)
+
+    # Má hồng dịu ngọt
+    _draw_blush(canvas, cx - 78, cy + 20, 27, 15, (255, 128, 176, 170))
+    _draw_blush(canvas, cx + 78, cy + 20, 27, 15, (255, 128, 176, 170))
+    d = ImageDraw.Draw(canvas)
+
+    # Đôi mắt long lanh sắc tím mộng mơ
+    _draw_kawaii_eye(d, cx - 50, cy - 4, 21, 23, iris_color=(59, 32, 82, 255), warm_glow=(232, 121, 249, 175))
+    _draw_kawaii_eye(d, cx + 50, cy - 4, 21, 23, iris_color=(59, 32, 82, 255), warm_glow=(232, 121, 249, 175))
+
+    # Hai lỗ mũi tí hon + nụ cười ngọt ngào
+    d.ellipse(_ellipse_box(cx - 12, cy + 26, 4.5, 4), fill=INK_SOFT)
+    d.ellipse(_ellipse_box(cx + 12, cy + 26, 4.5, 4), fill=INK_SOFT)
+    d.arc(_ellipse_box(cx, cy + 22, 34, 26), 18, 162, fill=INK, width=7)
+
+    # Ngôi sao 4 cánh lấp lánh gần sừng (giữ khung gọn để đầu kỳ lân to rõ hơn ở 48px)
+    sx, sy = cx + 76, cy - 150
+    star = [(sx, sy - 16), (sx + 5, sy - 5), (sx + 16, sy), (sx + 5, sy + 5), (sx, sy + 16), (sx - 5, sy + 5), (sx - 16, sy), (sx - 5, sy - 5)]
+    d.polygon(star, fill=gold, outline=INK, width=4)
+
+
+def _draw_phuong_hoang(canvas: Image.Image) -> None:
+    d = ImageDraw.Draw(canvas)
+    crimson = (239, 68, 92, 255)
+    orange = (251, 146, 60, 255)
+    gold = (253, 224, 71, 255)
+    gold_beak = (245, 158, 11, 255)
+    cream_gold = (255, 242, 206, 255)
+    cx, cy = 300, 326
+
+    # Lông vũ má xòe ôm gọn hai bên mặt để khuôn mặt to rõ ở kích thước nhỏ
+    left_plume1 = [(194, 290), (144, 270), (168, 328)]
+    left_plume2 = [(198, 330), (150, 350), (192, 378)]
+    right_plume1 = [(406, 290), (456, 270), (432, 328)]
+    right_plume2 = [(402, 330), (450, 350), (408, 378)]
+    _draw_rounded_triangle_poly(d, left_plume1, orange, INK, stroke=18)
+    _draw_rounded_triangle_poly(d, left_plume2, gold, INK, stroke=18)
+    _draw_rounded_triangle_poly(d, right_plume1, orange, INK, stroke=18)
+    _draw_rounded_triangle_poly(d, right_plume2, gold, INK, stroke=18)
+
+    # Mào lửa 3 chỏm hoàng kim kiêu sa trên đỉnh đầu
+    _draw_rotated_ellipse(canvas, cx - 42, cy - 116, 19, 44, 28, orange, outline=INK, width=11)
+    _draw_rotated_ellipse(canvas, cx + 42, cy - 116, 19, 44, -28, orange, outline=INK, width=11)
+    _draw_rotated_ellipse(canvas, cx, cy - 130, 23, 52, 0, crimson, outline=INK, width=12)
+    _draw_rotated_ellipse(canvas, cx, cy - 134, 11, 30, 0, gold)
+
+    # Đầu tròn đỏ san hô rực rỡ
+    d = ImageDraw.Draw(canvas)
+    d.ellipse(_ellipse_box(cx, cy, 138, 116), fill=crimson, outline=INK, width=12)
+
+    # Vùng lông mặt vàng kem sáng rực làm nổi mắt & mỏ
+    d.ellipse(_ellipse_box(cx - 45, cy + 8, 68, 63), fill=cream_gold)
+    d.ellipse(_ellipse_box(cx + 45, cy + 8, 68, 63), fill=cream_gold)
+    d.ellipse(_ellipse_box(cx, cy + 44, 94, 55), fill=cream_gold)
+
+    # Ấn giọt lửa vàng óng trên trán
+    gem = [(cx, cy - 82), (cx + 18, cy - 52), (cx, cy - 34), (cx - 18, cy - 52)]
+    _draw_rounded_triangle_poly(d, gem, gold, INK, stroke=10)
+    d.ellipse(_ellipse_box(cx - 4, cy - 56, 5, 5), fill=WHITE)
+
+    # Má hồng cam ấm
+    _draw_blush(canvas, cx - 78, cy + 28, 27, 15, BLUSH_CORAL)
+    _draw_blush(canvas, cx + 78, cy + 28, 27, 15, BLUSH_CORAL)
+    d = ImageDraw.Draw(canvas)
+
+    # Đôi mắt phượng long lanh ánh vàng cam
+    _draw_kawaii_eye(d, cx - 50, cy + 2, 21, 23, iris_color=(72, 28, 30, 255), warm_glow=(251, 146, 60, 180))
+    _draw_kawaii_eye(d, cx + 50, cy + 2, 21, 23, iris_color=(72, 28, 30, 255), warm_glow=(251, 146, 60, 180))
+
+    # Chiếc mỏ vàng bo tròn kiêu hãnh
+    beak_pts = [(cx - 25, cy + 22), (cx + 25, cy + 22), (cx, cy + 56)]
+    _draw_rounded_triangle_poly(d, beak_pts, gold_beak, INK, stroke=12)
+    d.ellipse(_ellipse_box(cx - 7, cy + 27, 7, 4), fill=(254, 240, 138, 225))
+
+
+def _draw_cuu_vi_ho(canvas: Image.Image) -> None:
+    d = ImageDraw.Draw(canvas)
+    snow = (255, 252, 252, 255)
+    vermilion = (239, 68, 68, 255)
+    crimson_soft = (252, 165, 165, 255)
+    berry = (88, 34, 44, 255)
+    cx, cy = 282, 326
+
+    # Chùm 3 đuôi bông trắng chóp đỏ son xòe rõ phía bên phải thấp hơn tai
+    for ang, ox, oy in ((-66, 136, 72), (-40, 152, 28), (-16, 140, -18)):
+        _draw_rotated_ellipse(canvas, cx + ox, cy + oy, 30, 58, ang, snow, outline=INK, width=11)
+        tip_rad = math.radians(-ang)
+        tx = cx + ox + math.sin(tip_rad) * 30
+        ty = cy + oy - math.cos(tip_rad) * 30
+        _draw_rotated_ellipse(canvas, tx, ty, 20, 26, ang, vermilion)
+
+    # Hai tai hồ ly dài nhọn chóp đỏ son
+    d = ImageDraw.Draw(canvas)
+    left_ear = [(188, 256), (156, 128), (254, 202)]
+    right_ear = [(310, 202), (408, 128), (376, 256)]
+    _draw_rounded_triangle_poly(d, left_ear, snow, INK, stroke=22)
+    _draw_rounded_triangle_poly(d, right_ear, snow, INK, stroke=22)
+    _draw_inner_rounded_poly(d, [(168, 170), (156, 128), (198, 162)], vermilion, stroke=12)
+    _draw_inner_rounded_poly(d, [(396, 170), (408, 128), (366, 162)], vermilion, stroke=12)
+    _draw_inner_rounded_poly(d, [(200, 244), (188, 186), (238, 214)], crimson_soft, stroke=9)
+    _draw_inner_rounded_poly(d, [(326, 214), (376, 186), (364, 244)], crimson_soft, stroke=9)
+
+    # Khuôn mặt hồ ly trắng xốp với chùm má lông liền khối
+    left_tuft = [(160, 282), (134, 334), (194, 392), (254, 368)]
+    right_tuft = [(404, 282), (430, 334), (370, 392), (310, 368)]
+    d.ellipse(_ellipse_box(cx, cy, 134, 110), fill=INK)
+    _draw_rounded_triangle_poly(d, left_tuft, INK, INK, stroke=22)
+    _draw_rounded_triangle_poly(d, right_tuft, INK, INK, stroke=22)
+    _draw_inner_rounded_poly(d, left_tuft, snow, stroke=4)
+    _draw_inner_rounded_poly(d, right_tuft, snow, stroke=4)
+    d.ellipse(_ellipse_box(cx, cy, 122, 99), fill=snow)
+
+    # Ấn đỏ thần thoại 3 cánh (ngọn lửa hồ ly) nâng cao thoáng đãng giữa trán
+    _draw_rotated_ellipse(canvas, cx - 18, cy - 60, 9, 17, 26, vermilion)
+    _draw_rotated_ellipse(canvas, cx + 18, cy - 60, 9, 17, -26, vermilion)
+    _draw_rotated_ellipse(canvas, cx, cy - 66, 10, 23, 0, vermilion)
+
+    # Nét kẻ mắt đỏ son mảnh ở khóe mắt ngoài (cực chất hồ ly!)
+    d = ImageDraw.Draw(canvas)
+    d.polygon([(cx - 66, cy - 10), (cx - 94, cy - 22), (cx - 70, cy + 4)], fill=vermilion)
+    d.polygon([(cx + 66, cy - 10), (cx + 94, cy - 22), (cx + 70, cy + 4)], fill=vermilion)
+
+    _draw_blush(canvas, cx - 72, cy + 28, 24, 14, (255, 130, 152, 165))
+    _draw_blush(canvas, cx + 72, cy + 28, 24, 14, (255, 130, 152, 165))
+    d = ImageDraw.Draw(canvas)
+
+    _draw_kawaii_eye(d, cx - 48, cy - 2, 19, 21, iris_color=berry, warm_glow=(248, 113, 113, 175))
+    _draw_kawaii_eye(d, cx + 48, cy - 2, 19, 21, iris_color=berry, warm_glow=(248, 113, 113, 175))
+
+    d.ellipse(_ellipse_box(cx, cy + 28, 15, 11), fill=berry)
+    d.ellipse(_ellipse_box(cx - 4, cy + 24, 5, 3), fill=WHITE)
+    _draw_w_smile(d, cx, cy + 44, span=17, drop=11, width=6, color=INK)
+
+
+def _draw_bach_ho(canvas: Image.Image) -> None:
+    d = ImageDraw.Draw(canvas)
+    ice_white = (244, 249, 255, 255)
+    sapphire = (30, 58, 95, 255)
+    ice_blue = (125, 211, 252, 255)
+    cyan_glow = (56, 189, 248, 190)
+    cx, cy = 300, 318
+
+    # Hai tai hổ tròn viền xanh navy đậm
+    d.ellipse(_ellipse_box(198, 206, 50, 48), fill=sapphire, outline=INK, width=12)
+    d.ellipse(_ellipse_box(402, 206, 50, 48), fill=sapphire, outline=INK, width=12)
+    d.ellipse(_ellipse_box(200, 210, 26, 24), fill=ice_blue)
+    d.ellipse(_ellipse_box(400, 210, 26, 24), fill=ice_blue)
+
+    # Đầu hổ trắng xanh băng kèm chùm lông má xốp hai bên
+    left_cheek = [(174, 290), (144, 336), (192, 376), (242, 356)]
+    right_cheek = [(426, 290), (456, 336), (408, 376), (358, 356)]
+    d.ellipse(_ellipse_box(cx, cy, 138, 116), fill=INK)
+    _draw_rounded_triangle_poly(d, left_cheek, INK, INK, stroke=20)
+    _draw_rounded_triangle_poly(d, right_cheek, INK, INK, stroke=20)
+    _draw_inner_rounded_poly(d, left_cheek, ice_white, stroke=4)
+    _draw_inner_rounded_poly(d, right_cheek, ice_white, stroke=4)
+    d.ellipse(_ellipse_box(cx, cy, 126, 104), fill=ice_white)
+
+    # Vằn hổ xanh sapphire đặc trưng hai bên má
+    for sign in (-1, 1):
+        d.line([(cx + sign * 124, cy - 28), (cx + sign * 92, cy - 18)], fill=sapphire, width=13)
+        d.line([(cx + sign * 130, cy + 4), (cx + sign * 96, cy + 6)], fill=sapphire, width=13)
+        d.line([(cx + sign * 116, cy + 34), (cx + sign * 90, cy + 28)], fill=sapphire, width=11)
+
+    # Ấn chữ "Vương" (王) uy nghi giữa trán Bạch Hổ
+    d.line([(cx - 26, cy - 82), (cx + 26, cy - 82)], fill=sapphire, width=11)
+    d.line([(cx - 20, cy - 62), (cx + 20, cy - 62)], fill=sapphire, width=10)
+    d.line([(cx - 28, cy - 42), (cx + 28, cy - 42)], fill=sapphire, width=11)
+    d.line([(cx, cy - 82), (cx, cy - 42)], fill=sapphire, width=10)
+
+    # Vùng mõm trắng tinh nổi bật
+    d.ellipse(_ellipse_box(cx - 28, cy + 38, 38, 30), fill=WHITE)
+    d.ellipse(_ellipse_box(cx + 28, cy + 38, 38, 30), fill=WHITE)
+    d.ellipse(_ellipse_box(cx, cy + 22, 34, 22), fill=WHITE)
+
+    _draw_blush(canvas, cx - 78, cy + 28, 25, 14, (147, 197, 253, 175))
+    _draw_blush(canvas, cx + 78, cy + 28, 25, 14, (147, 197, 253, 175))
+    d = ImageDraw.Draw(canvas)
+
+    # Đôi mắt xanh băng sắc sảo nhưng siêu đáng yêu
+    _draw_kawaii_eye(d, cx - 50, cy - 4, 20, 22, iris_color=(20, 38, 68, 255), warm_glow=cyan_glow)
+    _draw_kawaii_eye(d, cx + 50, cy - 4, 20, 22, iris_color=(20, 38, 68, 255), warm_glow=cyan_glow)
+
+    _draw_heart_nose(d, cx, cy + 22, scale=0.84, fill=NOSE_PINK, outline=INK, width=4)
+    _draw_w_smile(d, cx, cy + 42, span=20, drop=13, width=7)
+
+
 DRAWERS = {
     "meo_cam": _draw_meo_cam,
     "cun_corgi": _draw_cun_corgi,
@@ -695,6 +991,11 @@ DRAWERS = {
     "heo_hong": _draw_heo_hong,
     "chim_canh_cut": _draw_chim_canh_cut,
     "capybara": _draw_capybara,
+    "rong_con": _draw_rong_con,
+    "ky_lan": _draw_ky_lan,
+    "phuong_hoang": _draw_phuong_hoang,
+    "cuu_vi_ho": _draw_cuu_vi_ho,
+    "bach_ho": _draw_bach_ho,
 }
 
 
@@ -771,16 +1072,19 @@ def build_contact_sheet(
     masters: dict[str, Image.Image],
     output_path: Path,
 ) -> None:
-    """Xuất ảnh tổng hợp 10 con vật trên nền sáng/tối + hàng 1:1 48px có đánh dấu hotspot."""
+    """Xuất ảnh tổng hợp toàn bộ mẫu trên nền sáng/tối + khung 1:1 48px có đánh dấu hotspot."""
     cols = 5
     cell_w, cell_h = 200, 190
     margin = 24
     header_h = 56
-    section_gap = 36
+    section_gap = 34
 
-    rows_per_grid = 2
+    rows_per_grid = (len(ANIMALS) + cols - 1) // cols
     grid_h = rows_per_grid * cell_h
-    actual_row_h = 116
+    actual_cols = 10
+    actual_rows = (len(ANIMALS) + actual_cols - 1) // actual_cols
+    actual_row_h = 108
+    actual_box_h = actual_rows * actual_row_h + 10
 
     width = margin * 2 + cols * cell_w
     height = (
@@ -792,14 +1096,14 @@ def build_contact_sheet(
         + grid_h
         + section_gap
         + header_h
-        + actual_row_h
+        + actual_box_h
         + margin
     )
 
     sheet = Image.new("RGBA", (width, height), (226, 232, 240, 255))
     d = ImageDraw.Draw(sheet)
     title_font = _load_preview_font(22)
-    label_font = _load_preview_font(15)
+    label_font = _load_preview_font(14)
 
     def draw_grid(top_y: int, title: str, bg_color: tuple[int, int, int, int], text_color: tuple[int, int, int, int]) -> None:
         d.text((margin, top_y + 12), title, fill=(15, 23, 42, 255), font=title_font)
@@ -818,39 +1122,45 @@ def build_contact_sheet(
             tx = x0 + (cell_w - 132) // 2
             ty = y0 + 12
             sheet.alpha_composite(thumb, (tx, ty))
-            bbox = d.textbbox((0, 0), animal.name, font=label_font)
+            label = f"✦ {animal.name}" if animal.category == "mythical" else animal.name
+            bbox = d.textbbox((0, 0), label, font=label_font)
             tw = bbox[2] - bbox[0]
-            d.text((x0 + (cell_w - tw) // 2, y0 + 154), animal.name, fill=text_color, font=label_font)
+            lbl_color = _hex_rgba(animal.accent) if (animal.category == "mythical" and bg_color[0] < 100) else text_color
+            d.text((x0 + (cell_w - tw) // 2, y0 + 154), label, fill=lbl_color, font=label_font)
 
+    count = len(ANIMALS)
     y_light = margin
-    draw_grid(y_light, "10 mẫu con trỏ — Nền sáng (#F8FAFC)", (248, 250, 252, 255), (30, 41, 59, 255))
+    draw_grid(y_light, f"{count} mẫu con trỏ (10 thú cưng + 5 huyền thoại) — Nền sáng (#F8FAFC)", (248, 250, 252, 255), (30, 41, 59, 255))
 
     y_dark = y_light + header_h + grid_h + section_gap
-    draw_grid(y_dark, "10 mẫu con trỏ — Nền tối (#0F172A)", (15, 23, 42, 255), (241, 245, 249, 255))
+    draw_grid(y_dark, f"{count} mẫu con trỏ (10 thú cưng + 5 huyền thoại) — Nền tối (#0F172A)", (15, 23, 42, 255), (241, 245, 249, 255))
 
     y_actual = y_dark + header_h + grid_h + section_gap
     d.text((margin, y_actual + 12), "Kích thước thực 48×48px (dấu chữ thập đỏ = hotspot click)", fill=(15, 23, 42, 255), font=title_font)
     box_top = y_actual + header_h
     d.rounded_rectangle(
-        (margin - 6, box_top - 6, width - margin + 6, box_top + actual_row_h + 6),
+        (margin - 6, box_top - 6, width - margin + 6, box_top + actual_box_h + 6),
         radius=16,
         fill=(30, 41, 59, 255),
     )
-    slot_w = (width - margin * 2) // len(ANIMALS)
+    slot_w = (width - margin * 2) // actual_cols
     hx, hy = hotspot_for_size(48)
     for idx, animal in enumerate(ANIMALS):
-        x0 = margin + idx * slot_w
+        ar = idx // actual_cols
+        ac = idx % actual_cols
+        x0 = margin + ac * slot_w
+        y0 = box_top + 6 + ar * actual_row_h
         img48 = masters[animal.id].resize((48, 48), Image.Resampling.LANCZOS)
         px = x0 + (slot_w - 48) // 2
-        py = box_top + 18
+        py = y0 + 16
         sheet.alpha_composite(img48, (px, py))
-        # Dấu chữ thập đỏ kiểm tra điểm click
         d.line([(px + hx - 6, py + hy), (px + hx + 6, py + hy)], fill=(239, 68, 68, 255), width=2)
         d.line([(px + hx, py + hy - 6), (px + hx, py + hy + 6)], fill=(239, 68, 68, 255), width=2)
         short = animal.name
         bbox = d.textbbox((0, 0), short, font=label_font)
         tw = bbox[2] - bbox[0]
-        d.text((x0 + (slot_w - tw) // 2, box_top + 78), short, fill=(226, 232, 240, 255), font=label_font)
+        txt_col = _hex_rgba(animal.accent) if animal.category == "mythical" else (226, 232, 240, 255)
+        d.text((x0 + (slot_w - tw) // 2, y0 + 74), short, fill=txt_col, font=label_font)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.convert("RGB").save(output_path, format="PNG")

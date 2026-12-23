@@ -34,6 +34,11 @@ PALETTE: dict[str, str] = {
     "disabled_bg": "#1E293B",
     "disabled_fg": "#475569",
     "disabled_border": "#293548",
+    "myth_bg": "#1B1633",
+    "myth_border": "#5B21B6",
+    "myth_accent": "#C084FC",
+    "myth_text": "#F3E8FF",
+    "myth_gold": "#FCD34D",
 }
 
 BUTTON_VARIANTS: dict[str, dict[str, str]] = {
@@ -92,6 +97,13 @@ BUTTON_VARIANTS: dict[str, dict[str, str]] = {
         "active": "#0369A1",
         "fg": "#E0F2FE",
         "border": PALETTE["accent_alt"],
+    },
+    "myth_active": {
+        "bg": "#3B1D5E",
+        "hover": "#4C2478",
+        "active": "#5B21B6",
+        "fg": "#F3E8FF",
+        "border": "#C084FC",
     },
 }
 

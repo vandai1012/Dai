@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "chuot-thu-cung-v1.0.0"
+          $tag = "chuot-thu-cung-v1.1.0"
           $exe = "dist\ChuotThuCung.exe"
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
           $ErrorActionPreference = "Continue"
@@ -65,5 +65,5 @@ jobs:
           if ($exists) {
             gh release upload $tag $exe --clobber
           } else {
-            gh release create $tag $exe --title "Chuột Thú Cưng v1.0.0 (Windows .exe)" --notes "Ứng dụng Windows đổi con trỏ chuột với 10 mẫu động vật dễ thương (32/48/64px, có sẵn sao lưu & khôi phục mặc định Windows). Tải ChuotThuCung.exe và mở trực tiếp, không cần cài Python."
+            gh release create $tag $exe --title "Chuột Thú Cưng v1.1.0 (15 mẫu — Windows .exe)" --notes "Ứng dụng Windows đổi con trỏ chuột gồm 15 mẫu (10 thú cưng dễ thương + 5 linh thú huyền thoại: Rồng Con, Kỳ Lân, Phượng Hoàng, Cửu Vĩ Hồ, Bạch Hổ), tab chuyển nhóm riêng, 32/48/64px, có sẵn sao lưu & khôi phục mặc định Windows. Tải ChuotThuCung.exe và mở trực tiếp, không cần cài Python."
           }
