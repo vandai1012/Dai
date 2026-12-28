@@ -53,13 +53,13 @@ jobs:
             tro-phuong-hoang/release/TroPhuongHoang.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release (TroPhuongHoang v1.1.0)
+      - name: Publish GitHub Release (TroPhuongHoang v1.1.1)
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "tro-phuong-hoang-v1.1.0"
+          $tag = "tro-phuong-hoang-v1.1.1"
           $installer = "release\Cai_Dat_Tro_Phuong_Hoang.exe"
           $portable = "release\TroPhuongHoang.exe"
           if (-not (Test-Path $installer)) { throw "Missing $installer" }
@@ -71,5 +71,5 @@ jobs:
           if ($exists) {
             gh release upload $tag $installer $portable --clobber
           } else {
-            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.0 (Windows Installer & Portable)" --notes "Bản cập nhật sửa triệt để lỗi tự chạy khi mở máy tính trên Windows: kiểm tra chính xác đường dẫn và cờ --autostart, dùng CreateKeyEx, xử lý StartupApproved\Run, thử lại hiển thị biểu tượng khay hệ thống khi taskbar chưa sẵn sàng, tự áp lại con trỏ sau khi vào Desktop và sửa trình khởi chạy Chay_Chuot_Dong.vbs. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
+            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.1 (Windows Installer & Portable)" --notes "Bản cập nhật gồm toàn bộ sửa lỗi tự chạy khi mở máy tính trên Windows (kiểm tra chính xác đường dẫn và cờ --autostart, dùng CreateKeyEx, xử lý StartupApproved\Run, chờ taskbar sẵn sàng để hiện icon khay hệ thống, sửa Chay_Chuot_Dong.vbs) và sửa triệt để lỗi trỏ mở rộng bị thu nhỏ về 32px sau khi khởi động lại máy (lưu CursorBaseSize = 48 và Accessibility\CursorSize = 2 kèm tự gộp sao lưu/khôi phục nguyên trạng gốc). Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
           }

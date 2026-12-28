@@ -31,12 +31,24 @@ OCR_NORMAL = 32512
 OCR_HAND = 32649
 
 SPI_SETCURSORS = 0x0057
+SPI_SETCURSORBASE = 0x2029
 SPIF_UPDATEINIFILE = 0x01
 SPIF_SENDCHANGE = 0x02
 SPIF_PERSIST_FLAGS = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
 
 CURSORS_REG_PATH = r"Control Panel\Cursors"
-BACKUP_REG_NAMES: tuple[str, ...] = ("Arrow", "Hand", "AppStarting", "", "Scheme Source")
+DEFAULT_CURSOR_BASE_SIZE = 32
+ACCESSIBILITY_REG_PATH = r"Software\Microsoft\Accessibility"
+ACCESSIBILITY_CURSOR_SIZE_VALUE = "CursorSize"
+BACKUP_ACCESSIBILITY_KEY = "_accessibility_cursor_size"
+BACKUP_REG_NAMES: tuple[str, ...] = (
+    "Arrow",
+    "Hand",
+    "AppStarting",
+    "",
+    "Scheme Source",
+    "CursorBaseSize",
+)
 
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "TroPhuongHoang"
@@ -224,63 +236,186 @@ def restore_system_cursors() -> bool:
         return False
 
 
+def _cursor_px_to_accessibility_level(size_px: int) -> int:
+    """Map Windows cursor pixel base size to Settings Accessibility slider level (1..15)."""
+    return max(1, min(15, int(round((int(size_px) - 16) / 16))))
+
+
+def _set_windows_cursor_base_size(size_px: int, *, persist: bool = True) -> bool:
+    """Apply Windows cursor base size via SPI_SETCURSORBASE (0x2029)."""
+    if not _IS_WINDOWS:
+        return False
+    flags = SPIF_PERSIST_FLAGS if persist else SPIF_SENDCHANGE
+    try:
+        return bool(
+            _user32.SystemParametersInfoW(
+                SPI_SETCURSORBASE, 0, ctypes.c_void_p(int(size_px)), flags
+            )
+        )
+    except Exception:
+        return False
+
+
 def _backup_registry_once() -> Path:
-    """Snapshot original HKCU\\Control Panel\\Cursors values once before first persistent edit."""
+    """Snapshot original cursor & accessibility size settings once, merging new keys into legacy backups."""
     backup_path = _get_user_data_dir() / "backup_cursors.json"
-    if backup_path.is_file():
-        return backup_path
-
     data: dict[str, dict[str, Any]] = {}
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_READ) as key:
-        for name in BACKUP_REG_NAMES:
-            try:
-                val, reg_type = winreg.QueryValueEx(key, name)
-                data[name] = {"exists": True, "value": val, "reg_type": int(reg_type)}
-            except FileNotFoundError:
-                data[name] = {"exists": False, "value": None, "reg_type": winreg.REG_SZ}
+    changed = not backup_path.is_file()
 
-    backup_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if backup_path.is_file():
+        try:
+            loaded = json.loads(backup_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+            else:
+                changed = True
+        except (OSError, json.JSONDecodeError):
+            changed = True
+
+    missing_cursor_names = [name for name in BACKUP_REG_NAMES if name not in data]
+    if missing_cursor_names:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_READ
+            ) as key:
+                for name in missing_cursor_names:
+                    default_type = (
+                        winreg.REG_DWORD if name in ("Scheme Source", "CursorBaseSize") else winreg.REG_SZ
+                    )
+                    try:
+                        val, reg_type = winreg.QueryValueEx(key, name)
+                        data[name] = {"exists": True, "value": val, "reg_type": int(reg_type)}
+                    except FileNotFoundError:
+                        data[name] = {"exists": False, "value": None, "reg_type": default_type}
+        except (FileNotFoundError, OSError):
+            for name in missing_cursor_names:
+                default_type = (
+                    winreg.REG_DWORD if name in ("Scheme Source", "CursorBaseSize") else winreg.REG_SZ
+                )
+                data[name] = {"exists": False, "value": None, "reg_type": default_type}
+        changed = True
+
+    if BACKUP_ACCESSIBILITY_KEY not in data:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_READ
+            ) as key:
+                val, reg_type = winreg.QueryValueEx(key, ACCESSIBILITY_CURSOR_SIZE_VALUE)
+                data[BACKUP_ACCESSIBILITY_KEY] = {
+                    "exists": True,
+                    "value": val,
+                    "reg_type": int(reg_type),
+                }
+        except (FileNotFoundError, OSError):
+            data[BACKUP_ACCESSIBILITY_KEY] = {
+                "exists": False,
+                "value": None,
+                "reg_type": winreg.REG_DWORD,
+            }
+        changed = True
+
+    if changed:
+        backup_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return backup_path
 
 
+def is_extended_cursor_size_persisted(size_px: int = 48) -> bool:
+    """Return True if CursorBaseSize, Arrow path, and Accessibility CursorSize match size_px."""
+    if not _IS_WINDOWS:
+        return False
+    sz = int(size_px)
+    expected_level = _cursor_px_to_accessibility_level(sz)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_READ) as key:
+            base_val, _ = winreg.QueryValueEx(key, "CursorBaseSize")
+            arrow_val, _ = winreg.QueryValueEx(key, "Arrow")
+        if isinstance(base_val, bool) or int(base_val) != sz:
+            return False
+        if not isinstance(arrow_val, str) or not arrow_val.strip() or not Path(arrow_val).is_file():
+            return False
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_READ
+        ) as acc_key:
+            acc_val, _ = winreg.QueryValueEx(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE)
+        if isinstance(acc_val, bool) or int(acc_val) != expected_level:
+            return False
+        return True
+    except (FileNotFoundError, OSError, ValueError, TypeError):
+        return False
+
+
 def apply_extended_persistent_cursor(cur_path: str | Path, size_px: int = 48) -> tuple[bool, str]:
-    """Persist an extended 48px cursor in Windows Registry so it stays even after app exits."""
+    """Persist an extended cursor and its base size in Windows Registry across reboots."""
     if not _IS_WINDOWS:
         return False, "Tính năng này chỉ hỗ trợ Windows."
     src = Path(cur_path).resolve()
     if not src.is_file():
         return False, f"Không tìm thấy file trỏ mở rộng: {src}"
 
+    sz = int(max(32, min(256, int(size_px))))
+    acc_level = _cursor_px_to_accessibility_level(sz)
     try:
         _backup_registry_once()
         active_dir = _get_user_data_dir() / "active"
         active_dir.mkdir(parents=True, exist_ok=True)
-        staged = active_dir / f"extended_{size_px}.cur"
+        staged = active_dir / f"extended_{sz}.cur"
         shutil.copy2(src, staged)
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
             winreg.SetValueEx(key, "Arrow", 0, winreg.REG_SZ, str(staged))
             winreg.SetValueEx(key, "Hand", 0, winreg.REG_SZ, str(staged))
             winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, sz)
 
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_SET_VALUE
+        ) as acc_key:
+            winreg.SetValueEx(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE, 0, winreg.REG_DWORD, acc_level)
+
+        _set_windows_cursor_base_size(sz, persist=True)
         _reload_cursors_from_registry()
-        ok, err_msg = _apply_live_cursor(staged, int(size_px))
+        ok, err_msg = _apply_live_cursor(staged, sz)
         if not ok:
             return False, err_msg
-        return True, f"Đã lưu trỏ mở rộng ({size_px} px) vĩnh viễn!"
+        return True, f"Đã lưu trỏ mở rộng ({sz} px) vĩnh viễn!"
     except Exception as exc:
         return False, f"Không thể lưu trỏ mở rộng: {exc}"
 
 
 def restore_extended_cursor_default() -> tuple[bool, str]:
-    """Restore original Windows Registry cursor entries from backup_cursors.json."""
+    """Restore original Windows Registry cursor and base size entries from backup_cursors.json."""
     if not _IS_WINDOWS:
         return False, "Tính năng này chỉ hỗ trợ Windows."
     try:
         backup_path = _get_user_data_dir() / "backup_cursors.json"
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
-            if backup_path.is_file():
-                backup = json.loads(backup_path.read_text(encoding="utf-8"))
+        backup: dict[str, dict[str, Any]] | None = None
+        if backup_path.is_file():
+            try:
+                loaded = json.loads(backup_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    backup = loaded
+            except (OSError, json.JSONDecodeError):
+                backup = None
+
+        restore_base_px = DEFAULT_CURSOR_BASE_SIZE
+        if backup and "CursorBaseSize" in backup:
+            base_entry = backup["CursorBaseSize"]
+            if base_entry.get("exists") and not isinstance(base_entry.get("value"), bool):
+                try:
+                    restore_base_px = int(max(16, min(256, int(base_entry["value"]))))
+                except (ValueError, TypeError):
+                    restore_base_px = DEFAULT_CURSOR_BASE_SIZE
+
+        # Reset in-memory cursor base size before potentially deleting an originally absent Registry value.
+        _set_windows_cursor_base_size(restore_base_px, persist=False)
+
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if backup:
                 for name in BACKUP_REG_NAMES:
                     if name not in backup:
                         continue
@@ -292,11 +427,48 @@ def restore_extended_cursor_default() -> tuple[bool, str]:
                             winreg.DeleteValue(key, name)
                         except FileNotFoundError:
                             pass
+                if "CursorBaseSize" not in backup:
+                    winreg.SetValueEx(
+                        key, "CursorBaseSize", 0, winreg.REG_DWORD, DEFAULT_CURSOR_BASE_SIZE
+                    )
             else:
                 winreg.SetValueEx(key, "Arrow", 0, winreg.REG_SZ, "")
                 winreg.SetValueEx(key, "Hand", 0, winreg.REG_SZ, "")
                 winreg.SetValueEx(key, "AppStarting", 0, winreg.REG_SZ, "")
                 winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 0)
+                winreg.SetValueEx(
+                    key, "CursorBaseSize", 0, winreg.REG_DWORD, DEFAULT_CURSOR_BASE_SIZE
+                )
+
+        if backup and BACKUP_ACCESSIBILITY_KEY in backup:
+            acc_entry = backup[BACKUP_ACCESSIBILITY_KEY]
+            if acc_entry.get("exists"):
+                with winreg.CreateKeyEx(
+                    winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_SET_VALUE
+                ) as acc_key:
+                    winreg.SetValueEx(
+                        acc_key,
+                        ACCESSIBILITY_CURSOR_SIZE_VALUE,
+                        0,
+                        int(acc_entry.get("reg_type", winreg.REG_DWORD)),
+                        acc_entry["value"],
+                    )
+            else:
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_SET_VALUE
+                    ) as acc_key:
+                        winreg.DeleteValue(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE)
+                except (FileNotFoundError, OSError):
+                    pass
+        else:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_SET_VALUE
+                ) as acc_key:
+                    winreg.SetValueEx(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE, 0, winreg.REG_DWORD, 1)
+            except (FileNotFoundError, OSError):
+                pass
 
         ok = _reload_cursors_from_registry()
         if not ok:

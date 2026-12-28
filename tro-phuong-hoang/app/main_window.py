@@ -67,6 +67,7 @@ from .win_cursor import (
     apply_extended_live_size,
     apply_extended_persistent_cursor,
     apply_phoenix_cursor,
+    is_extended_cursor_size_persisted,
     is_startup_enabled,
     restore_extended_cursor_default,
     restore_system_cursors,
@@ -394,6 +395,10 @@ class MainWindow(QMainWindow):
         # Activate according to config (on fresh default: Phượng hoàng 1 90px + Tuyết 180px)
         if self.cfg["phoenix_enabled"]:
             self._enable_phoenix_cursor(silent=True)
+        elif self._allow_system_cursor:
+            ext_id = self.cfg.get("extended_active_id")
+            if ext_id:
+                self._sync_extended_cursor_on_startup(ext_id)
         if self.cfg["girl_enabled"]:
             self.overlay.start()
 
@@ -1075,6 +1080,15 @@ class MainWindow(QMainWindow):
                 self.cfg["auto_startup"] = actual
                 save_config(self.cfg)
                 self._set_startup_checkbox(actual)
+
+    def _sync_extended_cursor_on_startup(self, cursor_id: str) -> None:
+        cur_path = get_extended_paths(cursor_id)["cur"]
+        if not cur_path.is_file():
+            return
+        if not is_extended_cursor_size_persisted(EXTENDED_DEFAULT_SIZE):
+            apply_extended_persistent_cursor(cur_path, EXTENDED_DEFAULT_SIZE)
+        else:
+            apply_extended_live_size(cur_path, EXTENDED_DEFAULT_SIZE)
 
     def _schedule_autostart_reapply(self) -> None:
         for delay_ms in (3000, 8000):
