@@ -15,12 +15,14 @@ from PyQt6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QColor,
+    QHideEvent,
     QIcon,
     QImage,
     QPainter,
     QPen,
     QPixmap,
     QPolygonF,
+    QShowEvent,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -62,12 +64,13 @@ from .config import (
     load_config,
     save_config,
 )
-from .overlay import CursorOverlay, load_webp_frames
+from .overlay import CursorOverlay, WebpLoaderThread
 from .win_cursor import (
     apply_extended_live_size,
     apply_extended_persistent_cursor,
     apply_phoenix_cursor,
     is_startup_enabled,
+    is_startup_task_enabled,
     restore_extended_cursor_default,
     restore_system_cursors,
     set_startup_enabled,
@@ -321,7 +324,12 @@ def _keep_color_icon(pix: QPixmap) -> QIcon:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, allow_system_cursor: bool = True, is_autostart: bool = False) -> None:
+    def __init__(
+        self,
+        allow_system_cursor: bool = True,
+        is_autostart: bool = False,
+        start_hidden: bool = True,
+    ) -> None:
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setFixedWidth(1020)
@@ -335,26 +343,38 @@ class MainWindow(QMainWindow):
         self._pending_tray_tip = False
         self._tray_retry_count = 0
 
+        self._ui_assets_loaded = False
+        self._girl_assets_loaded = False
+        self._girl_preview_dirty = False
+        self._webp_loader: WebpLoaderThread | None = None
+
+        self.cfg: dict[str, Any] = load_config()
+
+        # Apply active system cursor immediately before UI build or image decoding
+        if self._allow_system_cursor:
+            if self.cfg["phoenix_enabled"]:
+                self._enable_phoenix_cursor(silent=True)
+            else:
+                ext_id = self.cfg.get("extended_active_id")
+                if ext_id:
+                    apply_extended_live_size(
+                        get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE
+                    )
+
         self._tray_retry_timer = QTimer(self)
         self._tray_retry_timer.setInterval(1500)
         self._tray_retry_timer.timeout.connect(self._ensure_tray_visible)
 
+        self._startup_sync_timer = QTimer(self)
+        self._startup_sync_timer.setSingleShot(True)
+        self._startup_sync_timer.setInterval(2000)
+        self._startup_sync_timer.timeout.connect(self._sync_startup_registration)
+
         self._boot_reapply_timers: list[QTimer] = []
 
-        self.cfg: dict[str, Any] = load_config()
-
-        # Pointer preview caches
+        # Lazy pointer/extended preview caches (loaded on first window show)
         self._pointer_masters: dict[str, QPixmap] = {}
-        for preset in POINTER_PRESETS:
-            paths = get_pointer_paths(preset["slug"])
-            if paths["master"].is_file():
-                self._pointer_masters[preset["slug"]] = QPixmap(str(paths["master"]))
-
         self._extended_previews: dict[str, QPixmap] = {}
-        for item in EXTENDED_CURSORS:
-            paths = get_extended_paths(item["id"])
-            if paths["preview"].is_file():
-                self._extended_previews[item["id"]] = QPixmap(str(paths["preview"]))
 
         # Girl preview animation state
         self._girl_qimages: list[QImage] = []
@@ -383,19 +403,18 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self.setStyleSheet(APP_QSS)
-        self._load_icons_and_assets()
+        self._refresh_active_icon()
         self._setup_tray()
         self._sync_ui_from_config()
 
-        # Sync startup registration with config & Registry state (skip in test mode)
-        if self._allow_system_cursor:
-            self._sync_startup_registration()
+        if not start_hidden:
+            self._ensure_ui_assets_loaded()
+        if self.cfg["girl_enabled"] or not start_hidden:
+            self._start_girl_loader()
 
-        # Activate according to config (on fresh default: Phượng hoàng 1 90px + Tuyết 180px)
-        if self.cfg["phoenix_enabled"]:
-            self._enable_phoenix_cursor(silent=True)
-        if self.cfg["girl_enabled"]:
-            self.overlay.start()
+        # Defer startup registration sync so schtasks.exe never slows boot
+        if self._allow_system_cursor:
+            self._startup_sync_timer.start()
 
         if self._is_autostart and self._allow_system_cursor:
             self._schedule_autostart_reapply()
@@ -465,9 +484,6 @@ class MainWindow(QMainWindow):
             card.setFixedHeight(98)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             card.setCursor(Qt.CursorShape.PointingHandCursor)
-            master = self._pointer_masters.get(slug)
-            if master is not None and not master.isNull():
-                card.setIcon(_keep_color_icon(master.scaled(74, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
             card.clicked.connect(lambda checked, s=slug: self.select_pointer(s))
             self.pointer_group.addButton(card)
             self.pointer_cards[slug] = card
@@ -615,9 +631,6 @@ class MainWindow(QMainWindow):
                 btn.setFixedHeight(80)
                 btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                prev = self._extended_previews.get(cid)
-                if prev is not None and not prev.isNull():
-                    btn.setIcon(_keep_color_icon(prev.scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
                 btn.clicked.connect(lambda checked, c=cid: self.select_extended_cursor(c))
                 self.ext_group.addButton(btn)
                 self.ext_cards[cid] = btn
@@ -658,12 +671,99 @@ class MainWindow(QMainWindow):
 
         root.addLayout(bottom)
 
-    def _load_icons_and_assets(self) -> None:
-        self._refresh_active_icon()
-        if GIRL_WEBP_PATH.is_file():
-            self._girl_qimages, self._girl_durations = load_webp_frames(GIRL_WEBP_PATH)
-            self.overlay.load_pack(GIRL_WEBP_PATH)
+    def _ensure_ui_assets_loaded(self) -> None:
+        if self._ui_assets_loaded:
+            return
+        self._ui_assets_loaded = True
+        for preset in POINTER_PRESETS:
+            slug = preset["slug"]
+            paths = get_pointer_paths(slug)
+            if paths["master"].is_file():
+                master = QPixmap(str(paths["master"]))
+                self._pointer_masters[slug] = master
+                card = self.pointer_cards.get(slug)
+                if card is not None and not master.isNull():
+                    card.setIcon(
+                        _keep_color_icon(
+                            master.scaled(
+                                74,
+                                48,
+                                Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation,
+                            )
+                        )
+                    )
+
+        for item in EXTENDED_CURSORS:
+            cid = item["id"]
+            paths = get_extended_paths(cid)
+            if paths["preview"].is_file():
+                prev = QPixmap(str(paths["preview"]))
+                self._extended_previews[cid] = prev
+                btn = self.ext_cards.get(cid)
+                if btn is not None and not prev.isNull():
+                    btn.setIcon(
+                        _keep_color_icon(
+                            prev.scaled(
+                                44,
+                                44,
+                                Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation,
+                            )
+                        )
+                    )
+
+        self._update_pointer_preview()
+
+    def _start_girl_loader(self) -> None:
+        if self._girl_assets_loaded or self._webp_loader is not None or not GIRL_WEBP_PATH.is_file():
+            return
+        dpr = max(1.0, float(self.overlay.devicePixelRatioF()))
+        phys_h = max(1, int(round(int(self.cfg["girl_size"]) * dpr)))
+        loader = WebpLoaderThread(GIRL_WEBP_PATH, phys_h, self)
+        loader.loaded.connect(self._on_girl_loaded)
+        loader.finished.connect(self._on_girl_loader_finished)
+        self._webp_loader = loader
+        loader.start()
+
+    def _on_girl_loaded(
+        self,
+        qimages: list[QImage],
+        durations: list[int],
+        scaled_qimages: list[QImage],
+        scaled_phys_h: int,
+    ) -> None:
+        if self._quitting:
+            return
+        self._girl_qimages = qimages
+        self._girl_durations = durations or [62]
+        self._girl_assets_loaded = True
+        self._girl_preview_dirty = True
+        self.overlay.set_frames(
+            qimages,
+            self._girl_durations,
+            pre_scaled=scaled_qimages,
+            pre_scaled_phys_h=scaled_phys_h,
+        )
+        if self.cfg["girl_enabled"]:
+            self.overlay.start()
+        if self.isVisible():
+            self._ensure_girl_preview_ready()
+
+    def _on_girl_loader_finished(self) -> None:
+        self._webp_loader = None
+
+    def _ensure_girl_preview_ready(self) -> None:
+        if not self.isVisible():
+            return
+        if self._girl_preview_dirty and self._girl_qimages:
             self._rebuild_girl_preview()
+            self._girl_preview_dirty = False
+        if (
+            self.cfg["girl_enabled"]
+            and self._girl_preview_pixmaps
+            and not self._preview_timer.isActive()
+        ):
             self._advance_preview(initial=True)
 
     def _refresh_active_icon(self) -> None:
@@ -929,6 +1029,8 @@ class MainWindow(QMainWindow):
             self._enable_phoenix_cursor(silent=True)
 
     def _update_pointer_preview(self) -> None:
+        if not self._ui_assets_loaded:
+            return
         dpr = max(1.0, float(self.devicePixelRatioF()))
         if self.cfg["phoenix_enabled"]:
             master = self._pointer_masters.get(self.cfg["selected_pointer"])
@@ -958,6 +1060,9 @@ class MainWindow(QMainWindow):
         if not self._girl_qimages:
             self._girl_preview_pixmaps = []
             return
+        if not self.isVisible():
+            self._girl_preview_dirty = True
+            return
         g_sz = int(self.cfg["girl_size"])
         dpr = max(1.0, float(self.devicePixelRatioF()))
         target_h = int(round(58 + (g_sz - GIRL_MIN_SIZE) * (192 - 58) / (GIRL_MAX_SIZE - GIRL_MIN_SIZE)))
@@ -968,18 +1073,19 @@ class MainWindow(QMainWindow):
             pix.setDevicePixelRatio(dpr)
             pixmaps.append(pix)
         self._girl_preview_pixmaps = pixmaps
+        self._girl_preview_dirty = False
         if self._girl_preview_pixmaps:
             self.girl_preview_lbl.setPixmap(
                 self._girl_preview_pixmaps[self._preview_idx % len(self._girl_preview_pixmaps)]
             )
 
     def _advance_preview(self, initial: bool = False) -> None:
-        if not self._girl_preview_pixmaps:
+        if not self.isVisible() or not self._girl_preview_pixmaps or not self.cfg["girl_enabled"]:
+            self._preview_timer.stop()
             return
         if not initial:
             self._preview_idx = (self._preview_idx + 1) % len(self._girl_preview_pixmaps)
-        if self.cfg["girl_enabled"]:
-            self.girl_preview_lbl.setPixmap(self._girl_preview_pixmaps[self._preview_idx])
+        self.girl_preview_lbl.setPixmap(self._girl_preview_pixmaps[self._preview_idx])
         if len(self._girl_preview_pixmaps) > 1:
             base_ms = self._girl_durations[self._preview_idx % len(self._girl_durations)]
             self._preview_timer.start(max(16, int(base_ms)))
@@ -1018,10 +1124,14 @@ class MainWindow(QMainWindow):
         self._update_girl_btn_text(bool(checked))
         self.girl_preview_lbl.setVisible(bool(checked))
         if checked:
+            self._start_girl_loader()
             self._update_overlay_offset()
             self.overlay.start()
+            if self.isVisible():
+                self._ensure_girl_preview_ready()
         else:
             self.overlay.stop()
+            self._preview_timer.stop()
 
     def _on_tray_phoenix_clicked(self, checked: bool) -> None:
         self.phoenix_btn.setChecked(checked)
@@ -1050,8 +1160,10 @@ class MainWindow(QMainWindow):
         save_config(self.cfg)
 
     def _apply_girl_size_live(self) -> None:
-        self._rebuild_girl_preview()
         self.overlay.set_height_px(int(self.cfg["girl_size"]))
+        self._girl_preview_dirty = True
+        if self.isVisible():
+            self._ensure_girl_preview_ready()
 
     def _set_startup_checkbox(self, checked: bool) -> None:
         self.startup_chk.blockSignals(True)
@@ -1059,16 +1171,18 @@ class MainWindow(QMainWindow):
         self.startup_chk.blockSignals(False)
 
     def _sync_startup_registration(self) -> None:
+        if self._quitting:
+            return
         target = get_startup_target()
         if self.cfg["auto_startup"]:
-            if not is_startup_enabled(target):
+            if not is_startup_enabled(target) or not is_startup_task_enabled(target):
                 ok, _msg = set_startup_enabled(True, target)
-                if not ok:
+                if not ok and not is_startup_enabled(target):
                     actual = is_startup_enabled(target)
                     self.cfg["auto_startup"] = actual
                     save_config(self.cfg)
                     self._set_startup_checkbox(actual)
-        elif is_startup_enabled():
+        elif is_startup_enabled() or is_startup_task_enabled():
             ok, _msg = set_startup_enabled(False, target)
             if not ok:
                 actual = is_startup_enabled()
@@ -1077,7 +1191,7 @@ class MainWindow(QMainWindow):
                 self._set_startup_checkbox(actual)
 
     def _schedule_autostart_reapply(self) -> None:
-        for delay_ms in (3000, 8000):
+        for delay_ms in (2500, 7000):
             timer = QTimer(self)
             timer.setSingleShot(True)
             timer.setInterval(delay_ms)
@@ -1128,6 +1242,16 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._ensure_ui_assets_loaded()
+        self._start_girl_loader()
+        self._ensure_girl_preview_ready()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._preview_timer.stop()
+        super().hideEvent(event)
+
     def hide_to_tray(self, show_tip: bool = True) -> None:
         self.hide()
         if show_tip and not self._tray_hint_shown:
@@ -1151,11 +1275,15 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self._tray_retry_timer.stop()
+        self._startup_sync_timer.stop()
         for timer in self._boot_reapply_timers:
             timer.stop()
         self._preview_timer.stop()
         self._phoenix_debounce.stop()
         self._girl_debounce.stop()
+        if self._webp_loader is not None and self._webp_loader.isRunning():
+            self._webp_loader.requestInterruption()
+            self._webp_loader.wait(3000)
         self.overlay.stop()
         self.overlay.close()
         self.overlay.deleteLater()

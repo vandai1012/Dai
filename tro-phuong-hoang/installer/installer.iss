@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{8D6B4A2F-5C91-4E37-A1B2-9F0E2D4C6A11}
 AppName=Trỏ phượng hoàng
-AppVersion=1.1.0
+AppVersion=1.1.3
 DefaultDirName={localappdata}\Programs\TroPhuongHoang
 DefaultGroupName=Trỏ phượng hoàng
 PrivilegesRequired=lowest
@@ -45,6 +45,7 @@ Filename: "{app}\TroPhuongHoang.exe"; Flags: nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\TroPhuongHoang.exe"; Parameters: "--quit"; RunOnceId: "QuitTroPhuongHoang"; Flags: runhidden skipifdoesntexist
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""TroPhuongHoang"" /F"; RunOnceId: "DeleteTroPhuongHoangTask"; Flags: runhidden
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

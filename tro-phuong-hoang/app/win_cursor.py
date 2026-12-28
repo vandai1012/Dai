@@ -9,9 +9,12 @@ import ctypes.wintypes as wt
 import json
 import os
 import shutil
+import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path, PureWindowsPath
 from typing import Any
+from xml.sax.saxutils import escape as _xml_escape
 
 try:
     import winreg
@@ -41,6 +44,7 @@ BACKUP_REG_NAMES: tuple[str, ...] = ("Arrow", "Hand", "AppStarting", "", "Scheme
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "TroPhuongHoang"
 OLD_RUN_VALUE_NAME = "ChuotDongDeThuong"
+STARTUP_TASK_NAME = "TroPhuongHoang"
 STARTUP_APPROVED_RUN_PATH = (
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 )
@@ -476,8 +480,233 @@ def is_startup_enabled(expected_target: str | Path | None = None) -> bool:
     return True
 
 
+def is_startup_approved() -> bool:
+    """Return False if the user disabled TroPhuongHoang in Windows Task Manager Startup."""
+    if not _IS_WINDOWS:
+        return True
+    return _is_startup_approved(RUN_VALUE_NAME)
+
+
+def build_startup_exec_parts(
+    target_path: str | Path,
+    *,
+    autostart_arg: str = AUTOSTART_ARG,
+) -> tuple[str, str, str]:
+    """Return (executable, arguments, working_dir) for Task Scheduler Exec action."""
+    p = Path(target_path).resolve()
+    suffix = p.suffix.lower()
+    arg = autostart_arg.strip()
+    workdir = str(p.parent)
+    if suffix == ".vbs":
+        return _resolve_wscript_path(), f'"{p}" {arg}'.strip(), workdir
+    if suffix == ".py":
+        return _resolve_pythonw_path(), f'"{p}" {arg}'.strip(), workdir
+    return str(p), arg, workdir
+
+
+def _get_current_windows_user_id() -> str:
+    """Return current Windows user in DOMAIN\\username format (NameSamCompatible)."""
+    if _IS_WINDOWS:
+        try:
+            secur32 = ctypes.WinDLL("secur32", use_last_error=True)
+            name_sam_compatible = 2
+            size = wt.ULONG(256)
+            buf = ctypes.create_unicode_buffer(size.value)
+            ok = secur32.GetUserNameExW(name_sam_compatible, buf, ctypes.byref(size))
+            if not ok and size.value > 256:
+                buf = ctypes.create_unicode_buffer(size.value)
+                ok = secur32.GetUserNameExW(name_sam_compatible, buf, ctypes.byref(size))
+            if ok and buf.value:
+                return buf.value
+        except Exception:
+            pass
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    user = os.environ.get("USERNAME", "").strip()
+    if domain and user:
+        return f"{domain}\\{user}"
+    return user
+
+
+def build_startup_task_xml(
+    target_path: str | Path,
+    user_id: str,
+    *,
+    autostart_arg: str = AUTOSTART_ARG,
+) -> str:
+    """Build a Task Scheduler 1.2 XML for non-admin instant launch at user logon."""
+    cmd, args, workdir = build_startup_exec_parts(target_path, autostart_arg=autostart_arg)
+    uid_esc = _xml_escape(user_id)
+    cmd_esc = _xml_escape(cmd)
+    workdir_esc = _xml_escape(workdir)
+    args_xml = f"\n      <Arguments>{_xml_escape(args)}</Arguments>" if args else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\r\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\r\n'
+        "  <Triggers>\r\n"
+        "    <LogonTrigger>\r\n"
+        "      <Enabled>true</Enabled>\r\n"
+        f"      <UserId>{uid_esc}</UserId>\r\n"
+        "    </LogonTrigger>\r\n"
+        "  </Triggers>\r\n"
+        "  <Principals>\r\n"
+        '    <Principal id="Author">\r\n'
+        f"      <UserId>{uid_esc}</UserId>\r\n"
+        "      <LogonType>InteractiveToken</LogonType>\r\n"
+        "      <RunLevel>LeastPrivilege</RunLevel>\r\n"
+        "    </Principal>\r\n"
+        "  </Principals>\r\n"
+        "  <Settings>\r\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+        "    <AllowHardTerminate>true</AllowHardTerminate>\r\n"
+        "    <StartWhenAvailable>false</StartWhenAvailable>\r\n"
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+        "    <Enabled>true</Enabled>\r\n"
+        "    <Hidden>false</Hidden>\r\n"
+        "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+        "    <WakeToRun>false</WakeToRun>\r\n"
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+        "    <Priority>5</Priority>\r\n"
+        "  </Settings>\r\n"
+        '  <Actions Context="Author">\r\n'
+        "    <Exec>\r\n"
+        f"      <Command>{cmd_esc}</Command>{args_xml}\r\n"
+        f"      <WorkingDirectory>{workdir_esc}</WorkingDirectory>\r\n"
+        "    </Exec>\r\n"
+        "  </Actions>\r\n"
+        "</Task>\r\n"
+    )
+
+
+def _resolve_schtasks_path() -> str:
+    sys_root = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    candidate = sys_root / "System32" / "schtasks.exe"
+    if candidate.is_file():
+        return str(candidate)
+    return shutil.which("schtasks.exe") or "schtasks.exe"
+
+
+def _decode_windows_output(data: bytes) -> str:
+    if not data:
+        return ""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:64]:
+        return data.decode("utf-16", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def _run_schtasks(args: list[str]) -> tuple[bool, str]:
+    exe = _resolve_schtasks_path()
+    try:
+        proc = subprocess.run(
+            [exe, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=10,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    out = _decode_windows_output(proc.stdout)
+    err = _decode_windows_output(proc.stderr)
+    return proc.returncode == 0, out if proc.returncode == 0 else (err or out)
+
+
+def _parse_task_xml_exec(xml_text: str) -> tuple[bool, str, str]:
+    """Parse Task Scheduler XML and return (enabled, command, arguments)."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return False, "", ""
+
+    enabled = True
+    command = ""
+    arguments = ""
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1]
+        if tag == "Settings":
+            for child in elem:
+                if child.tag.split("}")[-1] == "Enabled" and (child.text or "").strip().lower() == "false":
+                    enabled = False
+        elif tag == "LogonTrigger":
+            for child in elem:
+                if child.tag.split("}")[-1] == "Enabled" and (child.text or "").strip().lower() == "false":
+                    enabled = False
+        elif tag == "Exec":
+            for child in elem:
+                ctag = child.tag.split("}")[-1]
+                if ctag == "Command" and child.text:
+                    command = child.text.strip()
+                elif ctag == "Arguments" and child.text:
+                    arguments = child.text.strip()
+    return enabled, command, arguments
+
+
+def is_startup_task_enabled(
+    expected_target: str | Path | None = None,
+    task_name: str = STARTUP_TASK_NAME,
+) -> bool:
+    """Return True if the Task Scheduler LogonTrigger task exists, is enabled, and matches target."""
+    if not _IS_WINDOWS:
+        return False
+    ok, xml_out = _run_schtasks(["/Query", "/TN", task_name, "/XML"])
+    if not ok or not xml_out.strip():
+        return False
+    enabled, cmd, args_str = _parse_task_xml_exec(xml_out)
+    if not enabled or not cmd:
+        return False
+    full_cmd = f'"{cmd}" {args_str}'.strip()
+    registered_target, parsed_args = _extract_startup_target(full_cmd)
+    if registered_target is None or not registered_target.is_file():
+        return False
+    if expected_target is not None:
+        if _norm_win_path(registered_target) != _norm_win_path(Path(expected_target)):
+            return False
+        if AUTOSTART_ARG not in parsed_args:
+            return False
+    return True
+
+
+def set_startup_task_enabled(
+    enabled: bool,
+    target_path: str | Path | None = None,
+    task_name: str = STARTUP_TASK_NAME,
+) -> bool:
+    """Create or delete the per-user Task Scheduler LogonTrigger task for instant startup."""
+    if not _IS_WINDOWS:
+        return False
+    if not enabled:
+        _run_schtasks(["/Delete", "/TN", task_name, "/F"])
+        return True
+    if target_path is None:
+        return False
+    resolved_target = Path(target_path).resolve()
+    if not resolved_target.is_file():
+        return False
+    user_id = _get_current_windows_user_id()
+    if not user_id:
+        return False
+    xml_text = build_startup_task_xml(resolved_target, user_id)
+    tmp_xml = _get_user_data_dir() / f".{task_name}_{os.getpid()}.xml"
+    try:
+        tmp_xml.write_text(xml_text, encoding="utf-16")
+        ok, _out = _run_schtasks(["/Create", "/TN", task_name, "/XML", str(tmp_xml), "/F"])
+        return ok
+    except OSError:
+        return False
+    finally:
+        if tmp_xml.exists():
+            try:
+                tmp_xml.unlink()
+            except OSError:
+                pass
+
+
 def set_startup_enabled(enabled: bool, target_path: str | Path) -> tuple[bool, str]:
-    """Enable or disable automatic launch on Windows login via HKCU Run."""
+    """Enable or disable automatic launch on Windows login via HKCU Run + optional instant Task."""
     if not _IS_WINDOWS:
         return False, "Chỉ hỗ trợ trên Windows."
 
@@ -500,12 +729,15 @@ def set_startup_enabled(enabled: bool, target_path: str | Path) -> tuple[bool, s
                 cmd = build_startup_command(resolved_target)
                 winreg.SetValueEx(key, RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
                 _ensure_startup_approved(RUN_VALUE_NAME)
+                # Best-effort instant logon task to bypass Explorer's ~10s Run delay
+                set_startup_task_enabled(True, resolved_target)
                 return True, "Đã bật tự chạy khi mở máy."
             try:
                 winreg.DeleteValue(key, RUN_VALUE_NAME)
             except FileNotFoundError:
                 pass
             _cleanup_startup_approved()
+            set_startup_task_enabled(False)
             return True, "Đã tắt tự chạy khi mở máy."
     except OSError as exc:
         return False, f"Không cập nhật được Registry: {exc}"

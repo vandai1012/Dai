@@ -38,8 +38,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Smoke-test Windows imports
-        run: python -c "import app.config, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
+      - name: Smoke-test Windows imports, unit tests, and Task Scheduler
+        run: |
+          python -c "import app.config, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
+          python -B -m unittest discover -s tests -v
+          python -B -c "
+          import sys
+          from pathlib import Path
+          from app.win_cursor import is_startup_task_enabled, set_startup_task_enabled
+
+          exe = Path(sys.executable).resolve()
+          tn = 'TroPhuongHoang_CITest'
+          try:
+              ok = set_startup_task_enabled(True, exe, task_name=tn)
+              assert ok, 'Failed to create Task Scheduler XML logon task'
+              assert is_startup_task_enabled(exe, task_name=tn), 'Task Scheduler query verification failed'
+              print('Task Scheduler LogonTrigger XML smoke test OK')
+          finally:
+              set_startup_task_enabled(False, task_name=tn)
+          "
 
       - name: Build installer and portable executable
         run: powershell -ExecutionPolicy Bypass -File installer\build_all.ps1
@@ -53,13 +70,13 @@ jobs:
             tro-phuong-hoang/release/TroPhuongHoang.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release (TroPhuongHoang v1.1.0)
+      - name: Publish GitHub Release (TroPhuongHoang v1.1.3)
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "tro-phuong-hoang-v1.1.0"
+          $tag = "tro-phuong-hoang-v1.1.3"
           $installer = "release\Cai_Dat_Tro_Phuong_Hoang.exe"
           $portable = "release\TroPhuongHoang.exe"
           if (-not (Test-Path $installer)) { throw "Missing $installer" }
@@ -71,5 +88,5 @@ jobs:
           if ($exists) {
             gh release upload $tag $installer $portable --clobber
           } else {
-            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.0 (Windows Installer & Portable)" --notes "Bản cập nhật sửa triệt để lỗi tự chạy khi mở máy tính trên Windows: kiểm tra chính xác đường dẫn và cờ --autostart, dùng CreateKeyEx, xử lý StartupApproved\Run, thử lại hiển thị biểu tượng khay hệ thống khi taskbar chưa sẵn sàng, tự áp lại con trỏ sau khi vào Desktop và sửa trình khởi chạy Chay_Chuot_Dong.vbs. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
+            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.3 (Windows Installer & Portable)" --notes "Bản tối ưu tốc độ khởi động trên nền v1.1.0 (giữ nguyên toàn bộ hình ảnh và hành vi trỏ chuột của v1.1.0): (1) Áp trỏ chuột ngay lập tức khi phần mềm khởi chạy; (2) Giải mã WebP cô gái 1 lần duy nhất ở luồng nền (không giải mã 2 lần và không chặn khay hệ thống); (3) Chỉ nạp ảnh giao diện và dựng khung preview khi mở cửa sổ, tắt timer preview khi thu gọn xuống khay; (4) Hỗ trợ thêm tác vụ Task Scheduler LogonTrigger (không cần quyền admin) để bỏ qua độ trễ ~10 giây của Registry Run khi mở máy. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
           }

@@ -16,6 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.config import APP_DISPLAY_NAME  # noqa: E402
 from app.main_window import MainWindow  # noqa: E402
+from app.win_cursor import is_startup_approved  # noqa: E402
 
 SERVER_NAME = "TroPhuongHoang_SingleInstance_v1"
 
@@ -45,6 +46,10 @@ def main() -> int:
         return 0
 
     autostart = "--autostart" in sys.argv
+    allow_sys_cursor = "--no-sys-cursor" not in sys.argv
+    if autostart and allow_sys_cursor and not is_startup_approved():
+        return 0
+
     if _send_to_existing(b"PING" if autostart else b"SHOW"):
         return 0
 
@@ -52,8 +57,12 @@ def main() -> int:
     server = QLocalServer()
     server.listen(SERVER_NAME)
 
-    allow_sys_cursor = "--no-sys-cursor" not in sys.argv
-    win = MainWindow(allow_system_cursor=allow_sys_cursor, is_autostart=autostart)
+    start_hidden = "--show" not in sys.argv
+    win = MainWindow(
+        allow_system_cursor=allow_sys_cursor,
+        is_autostart=autostart,
+        start_hidden=start_hidden,
+    )
 
     def _on_new_connection() -> None:
         conn = server.nextPendingConnection()

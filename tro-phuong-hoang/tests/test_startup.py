@@ -245,6 +245,168 @@ class StartupLogicTests(unittest.TestCase):
             fake_vbs.write_text("' ok\n", encoding="utf-8")
             self.assertEqual(app_config.get_startup_target(), fake_vbs.resolve())
 
+    def test_build_startup_exec_parts(self) -> None:
+        exe_cmd, exe_args, exe_dir = win_cursor.build_startup_exec_parts(self.exe_path)
+        self.assertEqual(exe_cmd, str(self.exe_path.resolve()))
+        self.assertEqual(exe_args, win_cursor.AUTOSTART_ARG)
+        self.assertEqual(exe_dir, str(self.exe_path.resolve().parent))
+
+        with mock.patch.object(
+            win_cursor, "_resolve_wscript_path", return_value=str(self.fake_wscript)
+        ):
+            vbs_cmd, vbs_args, vbs_dir = win_cursor.build_startup_exec_parts(self.vbs_path)
+            self.assertEqual(vbs_cmd, str(self.fake_wscript))
+            self.assertEqual(vbs_args, f'"{self.vbs_path.resolve()}" {win_cursor.AUTOSTART_ARG}')
+            self.assertEqual(vbs_dir, str(self.vbs_path.resolve().parent))
+
+        py_file = self.tmp_dir / "main.py"
+        py_file.write_text("pass\n", encoding="utf-8")
+        fake_pyw = str(self.tmp_dir / "pythonw.exe")
+        with mock.patch.object(win_cursor, "_resolve_pythonw_path", return_value=fake_pyw):
+            py_cmd, py_args, py_dir = win_cursor.build_startup_exec_parts(py_file)
+            self.assertEqual(py_cmd, fake_pyw)
+            self.assertEqual(py_args, f'"{py_file.resolve()}" {win_cursor.AUTOSTART_ARG}')
+            self.assertEqual(py_dir, str(py_file.resolve().parent))
+
+    def test_build_startup_task_xml_escapes_and_uses_non_admin_logon_trigger(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        special_dir = self.tmp_dir / "A & B Folder"
+        special_dir.mkdir(parents=True, exist_ok=True)
+        special_exe = special_dir / "TroPhuongHoang.exe"
+        special_exe.write_bytes(b"MZ")
+        user_id = r"PC&HOME\Dai"
+
+        xml_text = win_cursor.build_startup_task_xml(special_exe, user_id)
+        self.assertTrue(xml_text.startswith('<?xml version="1.0" encoding="UTF-16"?>'))
+        root = ET.fromstring(xml_text)
+
+        tags = {elem.tag.split("}")[-1]: (elem.text or "").strip() for elem in root.iter()}
+        self.assertEqual(tags.get("UserId"), user_id)
+        self.assertEqual(tags.get("LogonType"), "InteractiveToken")
+        self.assertEqual(tags.get("RunLevel"), "LeastPrivilege")
+        self.assertEqual(tags.get("DisallowStartIfOnBatteries"), "false")
+        self.assertEqual(tags.get("StopIfGoingOnBatteries"), "false")
+        self.assertEqual(tags.get("ExecutionTimeLimit"), "PT0S")
+        self.assertEqual(tags.get("Priority"), "5")
+        self.assertEqual(tags.get("Command"), str(special_exe.resolve()))
+        self.assertEqual(tags.get("Arguments"), win_cursor.AUTOSTART_ARG)
+        self.assertEqual(tags.get("WorkingDirectory"), str(special_dir.resolve()))
+
+    def test_task_scheduler_create_query_delete_and_validation(self) -> None:
+        recorded_xml: list[str] = []
+        recorded_calls: list[list[str]] = []
+        xml_state: dict[str, str] = {"xml": ""}
+
+        def _fake_schtasks(args: list[str]) -> tuple[bool, str]:
+            recorded_calls.append(list(args))
+            if args[0] == "/Create":
+                xml_path = Path(args[args.index("/XML") + 1])
+                raw = xml_path.read_bytes()
+                self.assertTrue(raw.startswith(b"\xff\xfe"), "Task XML must be written as UTF-16 LE BOM")
+                text = raw.decode("utf-16")
+                recorded_xml.append(text)
+                xml_state["xml"] = text
+                return True, "SUCCESS"
+            if args[0] == "/Query":
+                return (bool(xml_state["xml"]), xml_state["xml"])
+            if args[0] == "/Delete":
+                xml_state["xml"] = ""
+                return True, "SUCCESS"
+            return False, "UNKNOWN"
+
+        with mock.patch.multiple(
+            win_cursor,
+            _IS_WINDOWS=True,
+            _get_user_data_dir=lambda: self.tmp_dir,
+            _get_current_windows_user_id=lambda: r"MYPC\User",
+            _run_schtasks=_fake_schtasks,
+        ):
+            self.assertTrue(win_cursor.set_startup_task_enabled(True, self.exe_path))
+            self.assertEqual(len(recorded_xml), 1)
+            # Temp XML must be cleaned up
+            self.assertEqual(list(self.tmp_dir.glob("*.xml")), [])
+            self.assertTrue(win_cursor.is_startup_task_enabled(self.exe_path))
+            # Wrong target rejected
+            self.assertFalse(win_cursor.is_startup_task_enabled(self.other_exe))
+            # Missing --autostart rejected
+            xml_state["xml"] = recorded_xml[0].replace(
+                f"<Arguments>{win_cursor.AUTOSTART_ARG}</Arguments>", ""
+            )
+            self.assertFalse(win_cursor.is_startup_task_enabled(self.exe_path))
+            # Disabled task rejected
+            xml_state["xml"] = recorded_xml[0].replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>", 1)
+            self.assertFalse(win_cursor.is_startup_task_enabled(self.exe_path))
+            # Delete clears task
+            self.assertTrue(win_cursor.set_startup_task_enabled(False))
+            self.assertFalse(win_cursor.is_startup_task_enabled(self.exe_path))
+
+        self.assertEqual(recorded_calls[0][0], "/Create")
+        self.assertEqual(recorded_calls[-2][0], "/Delete")
+        self.assertEqual(recorded_calls[-1][0], "/Query")
+
+    def test_set_startup_enabled_calls_task_and_falls_back_to_registry(self) -> None:
+        fake_reg = _FakeWinreg()
+        task_mock = mock.Mock(return_value=False)
+        with (
+            self._patch_win(fake_reg),
+            mock.patch.object(win_cursor, "set_startup_task_enabled", task_mock),
+        ):
+            ok, _msg = win_cursor.set_startup_enabled(True, self.exe_path)
+            self.assertTrue(ok)
+            task_mock.assert_called_once_with(True, self.exe_path.resolve())
+            self.assertTrue(win_cursor.is_startup_enabled(self.exe_path))
+
+            task_mock.reset_mock()
+            ok, _msg = win_cursor.set_startup_enabled(False, self.exe_path)
+            self.assertTrue(ok)
+            task_mock.assert_called_once_with(False)
+            self.assertFalse(win_cursor.is_startup_enabled(self.exe_path))
+
+    def test_is_startup_approved_reflects_registry(self) -> None:
+        enabled = bytes([0x02] + [0x00] * 11)
+        disabled = bytes([0x03] + [0x00] * 11)
+        with self._patch_win(
+            _FakeWinreg(
+                {
+                    win_cursor.STARTUP_APPROVED_RUN_PATH: {
+                        win_cursor.RUN_VALUE_NAME: (enabled, _FakeWinreg.REG_BINARY)
+                    }
+                }
+            )
+        ):
+            self.assertTrue(win_cursor.is_startup_approved())
+        with self._patch_win(
+            _FakeWinreg(
+                {
+                    win_cursor.STARTUP_APPROVED_RUN_PATH: {
+                        win_cursor.RUN_VALUE_NAME: (disabled, _FakeWinreg.REG_BINARY)
+                    }
+                }
+            )
+        ):
+            self.assertFalse(win_cursor.is_startup_approved())
+
+    def test_installer_iss_has_bom_crlf_v1_1_3_and_task_cleanup(self) -> None:
+        iss_path = PROJECT_ROOT / "installer" / "installer.iss"
+        raw = iss_path.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "installer.iss must keep UTF-8 BOM")
+        self.assertIn(b"\r\n", raw)
+        self.assertEqual(raw.replace(b"\r\n", b"").count(b"\n"), 0)
+        text = raw.decode("utf-8-sig")
+        self.assertIn("AppVersion=1.1.3", text)
+        self.assertIn("DeleteTroPhuongHoangTask", text)
+        self.assertIn('/Delete /TN ""TroPhuongHoang"" /F', text)
+
+    def test_async_single_pass_webp_loader_static_checks(self) -> None:
+        mw_text = (PROJECT_ROOT / "app" / "main_window.py").read_text(encoding="utf-8")
+        ov_text = (PROJECT_ROOT / "app" / "overlay.py").read_text(encoding="utf-8")
+        self.assertIn("class WebpLoaderThread", ov_text)
+        self.assertIn("def set_frames(", ov_text)
+        self.assertIn("WebpLoaderThread(", mw_text)
+        self.assertIn("self.overlay.set_frames(", mw_text)
+        self.assertNotIn("self.overlay.load_pack(GIRL_WEBP_PATH)", mw_text)
+
 
 if __name__ == "__main__":
     unittest.main()
