@@ -321,16 +321,25 @@ def _keep_color_icon(pix: QPixmap) -> QIcon:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, allow_system_cursor: bool = True) -> None:
+    def __init__(self, allow_system_cursor: bool = True, is_autostart: bool = False) -> None:
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setFixedWidth(1020)
         self.setMinimumHeight(700)
 
         self._allow_system_cursor = allow_system_cursor
+        self._is_autostart = bool(is_autostart)
         self._phoenix_applied = False
         self._quitting = False
         self._tray_hint_shown = False
+        self._pending_tray_tip = False
+        self._tray_retry_count = 0
+
+        self._tray_retry_timer = QTimer(self)
+        self._tray_retry_timer.setInterval(1500)
+        self._tray_retry_timer.timeout.connect(self._ensure_tray_visible)
+
+        self._boot_reapply_timers: list[QTimer] = []
 
         self.cfg: dict[str, Any] = load_config()
 
@@ -378,15 +387,18 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self._sync_ui_from_config()
 
-        # Sync startup registration if enabled by default (skip in test mode)
-        if self._allow_system_cursor and self.cfg["auto_startup"] and not is_startup_enabled():
-            set_startup_enabled(True, get_startup_target())
+        # Sync startup registration with config & Registry state (skip in test mode)
+        if self._allow_system_cursor:
+            self._sync_startup_registration()
 
         # Activate according to config (on fresh default: Phượng hoàng 1 90px + Tuyết 180px)
         if self.cfg["phoenix_enabled"]:
             self._enable_phoenix_cursor(silent=True)
         if self.cfg["girl_enabled"]:
             self.overlay.start()
+
+        if self._is_autostart and self._allow_system_cursor:
+            self._schedule_autostart_reapply()
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -713,8 +725,42 @@ class MainWindow(QMainWindow):
 
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
+        self._ensure_tray_visible()
+
+    def _show_tray_tip(self) -> None:
+        if self._tray_hint_shown:
+            return
+        self._tray_hint_shown = True
+        self.tray_icon.showMessage(
+            APP_DISPLAY_NAME,
+            "Đang chạy ở góc dưới phải (^) — nhấp biểu tượng để mở bảng điều chỉnh nhé!",
+            QSystemTrayIcon.MessageIcon.Information,
+            2600,
+        )
+
+    def _ensure_tray_visible(self) -> None:
+        if self._quitting:
+            self._tray_retry_timer.stop()
+            return
         if QSystemTrayIcon.isSystemTrayAvailable():
-            self.tray_icon.show()
+            if not self.tray_icon.isVisible():
+                self.tray_icon.show()
+            if self.tray_icon.isVisible():
+                self._tray_retry_timer.stop()
+                self._tray_retry_count = 0
+                if self._pending_tray_tip:
+                    self._pending_tray_tip = False
+                    self._show_tray_tip()
+                return
+
+        self._tray_retry_count += 1
+        if self._tray_retry_count <= 40:
+            if not self._tray_retry_timer.isActive():
+                self._tray_retry_timer.start()
+        else:
+            self._tray_retry_timer.stop()
+            if not self.isVisible():
+                self._restore_window()
 
     def _update_overlay_offset(self) -> None:
         if self.cfg["phoenix_enabled"]:
@@ -1007,17 +1053,68 @@ class MainWindow(QMainWindow):
         self._rebuild_girl_preview()
         self.overlay.set_height_px(int(self.cfg["girl_size"]))
 
-    def _on_startup_toggled(self, checked: bool) -> None:
-        self.cfg["auto_startup"] = bool(checked)
-        save_config(self.cfg)
-        if not self._allow_system_cursor:
+    def _set_startup_checkbox(self, checked: bool) -> None:
+        self.startup_chk.blockSignals(True)
+        self.startup_chk.setChecked(bool(checked))
+        self.startup_chk.blockSignals(False)
+
+    def _sync_startup_registration(self) -> None:
+        target = get_startup_target()
+        if self.cfg["auto_startup"]:
+            if not is_startup_enabled(target):
+                ok, _msg = set_startup_enabled(True, target)
+                if not ok:
+                    actual = is_startup_enabled(target)
+                    self.cfg["auto_startup"] = actual
+                    save_config(self.cfg)
+                    self._set_startup_checkbox(actual)
+        elif is_startup_enabled():
+            ok, _msg = set_startup_enabled(False, target)
+            if not ok:
+                actual = is_startup_enabled()
+                self.cfg["auto_startup"] = actual
+                save_config(self.cfg)
+                self._set_startup_checkbox(actual)
+
+    def _schedule_autostart_reapply(self) -> None:
+        for delay_ms in (3000, 8000):
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(delay_ms)
+            timer.timeout.connect(self._reapply_after_boot)
+            self._boot_reapply_timers.append(timer)
+            timer.start()
+
+    def _reapply_after_boot(self) -> None:
+        if self._quitting or not self._allow_system_cursor:
             return
-        ok, msg = set_startup_enabled(bool(checked), get_startup_target())
-        if not ok:
+        if self.cfg["phoenix_enabled"]:
+            self._enable_phoenix_cursor(silent=True)
+        else:
+            ext_id = self.cfg.get("extended_active_id")
+            if ext_id:
+                apply_extended_live_size(get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE)
+        if self.cfg["girl_enabled"]:
+            self.overlay.start()
+        self._ensure_tray_visible()
+
+    def _on_startup_toggled(self, checked: bool) -> None:
+        desired = bool(checked)
+        if not self._allow_system_cursor:
+            self.cfg["auto_startup"] = desired
+            save_config(self.cfg)
+            return
+        target = get_startup_target()
+        ok, msg = set_startup_enabled(desired, target)
+        if ok:
+            self.cfg["auto_startup"] = desired
+            save_config(self.cfg)
+        else:
             QMessageBox.warning(self, "Cảnh báo", msg)
-            self.startup_chk.blockSignals(True)
-            self.startup_chk.setChecked(is_startup_enabled())
-            self.startup_chk.blockSignals(False)
+            actual = is_startup_enabled(target)
+            self.cfg["auto_startup"] = actual
+            save_config(self.cfg)
+            self._set_startup_checkbox(actual)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -1033,14 +1130,12 @@ class MainWindow(QMainWindow):
 
     def hide_to_tray(self, show_tip: bool = True) -> None:
         self.hide()
-        if show_tip and not self._tray_hint_shown and QSystemTrayIcon.isSystemTrayAvailable():
-            self._tray_hint_shown = True
-            self.tray_icon.showMessage(
-                APP_DISPLAY_NAME,
-                "Đang chạy ở góc dưới phải (^) — nhấp biểu tượng để mở bảng điều chỉnh nhé!",
-                QSystemTrayIcon.MessageIcon.Information,
-                2600,
-            )
+        if show_tip and not self._tray_hint_shown:
+            if QSystemTrayIcon.isSystemTrayAvailable() and self.tray_icon.isVisible():
+                self._show_tray_tip()
+            else:
+                self._pending_tray_tip = True
+                self._ensure_tray_visible()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """UniKey-style close: clicking 'X' hides to bottom-right tray instead of quitting."""
@@ -1055,6 +1150,9 @@ class MainWindow(QMainWindow):
         if self._quitting:
             return
         self._quitting = True
+        self._tray_retry_timer.stop()
+        for timer in self._boot_reapply_timers:
+            timer.stop()
         self._preview_timer.stop()
         self._phoenix_debounce.stop()
         self._girl_debounce.stop()

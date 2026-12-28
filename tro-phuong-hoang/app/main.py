@@ -44,7 +44,8 @@ def main() -> int:
         _send_to_existing(b"QUIT")
         return 0
 
-    if _send_to_existing(b"SHOW"):
+    autostart = "--autostart" in sys.argv
+    if _send_to_existing(b"PING" if autostart else b"SHOW"):
         return 0
 
     QLocalServer.removeServer(SERVER_NAME)
@@ -52,7 +53,7 @@ def main() -> int:
     server.listen(SERVER_NAME)
 
     allow_sys_cursor = "--no-sys-cursor" not in sys.argv
-    win = MainWindow(allow_system_cursor=allow_sys_cursor)
+    win = MainWindow(allow_system_cursor=allow_sys_cursor, is_autostart=autostart)
 
     def _on_new_connection() -> None:
         conn = server.nextPendingConnection()

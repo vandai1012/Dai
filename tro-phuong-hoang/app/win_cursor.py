@@ -10,9 +10,13 @@ import json
 import os
 import shutil
 import sys
-import winreg
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows
+    winreg = None  # type: ignore[assignment]
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -37,8 +41,13 @@ BACKUP_REG_NAMES: tuple[str, ...] = ("Arrow", "Hand", "AppStarting", "", "Scheme
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "TroPhuongHoang"
 OLD_RUN_VALUE_NAME = "ChuotDongDeThuong"
+STARTUP_APPROVED_RUN_PATH = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+)
+AUTOSTART_ARG = "--autostart"
+_STARTUP_APPROVED_ENABLED_BYTES = bytes([0x02] + [0x00] * 11)
 
-_IS_WINDOWS = sys.platform == "win32"
+_IS_WINDOWS = sys.platform == "win32" and winreg is not None
 
 
 def _get_user_data_dir() -> Path:
@@ -297,47 +306,206 @@ def restore_extended_cursor_default() -> tuple[bool, str]:
         return False, f"Lỗi khi khôi phục chuột mặc định: {exc}"
 
 
-def is_startup_enabled() -> bool:
-    """Return True if the app launcher is registered under HKCU Run."""
+def _split_windows_cmdline(cmd: str) -> list[str]:
+    """Split a Windows command line on whitespace outside quotes without treating '\\' as an escape."""
+    tokens: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    token_started = False
+
+    for ch in cmd:
+        if ch == '"':
+            in_quotes = not in_quotes
+            token_started = True
+        elif ch.isspace() and not in_quotes:
+            if token_started:
+                tokens.append("".join(current))
+                current.clear()
+                token_started = False
+        else:
+            current.append(ch)
+            token_started = True
+
+    if token_started:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _norm_win_path(path: str | Path) -> str:
+    """Normalize a file path for case-insensitive comparison."""
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        resolved = Path(path)
+    return os.path.normcase(os.path.normpath(str(resolved)))
+
+
+def _resolve_wscript_path() -> str:
+    sys_root = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    candidate = sys_root / "System32" / "wscript.exe"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("wscript.exe")
+    if found:
+        return found
+    return str(candidate)
+
+
+def _resolve_pythonw_path() -> str:
+    sibling = Path(sys.executable).with_name("pythonw.exe")
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which("pythonw.exe")
+    if found and "\\windowsapps\\" not in found.lower():
+        return found
+    return str(Path(sys.executable).resolve())
+
+
+def build_startup_command(
+    target_path: str | Path,
+    *,
+    autostart_arg: str = AUTOSTART_ARG,
+) -> str:
+    """Build the full Registry Run command line using absolute executable paths."""
+    p = Path(target_path).resolve()
+    suffix = p.suffix.lower()
+    arg_part = f" {autostart_arg}" if autostart_arg else ""
+    if suffix == ".vbs":
+        return f'"{_resolve_wscript_path()}" "{p}"{arg_part}'
+    if suffix == ".py":
+        return f'"{_resolve_pythonw_path()}" "{p}"{arg_part}'
+    return f'"{p}"{arg_part}'
+
+
+def _extract_startup_target(cmd: str) -> tuple[Path | None, list[str]]:
+    tokens = _split_windows_cmdline(cmd)
+    if not tokens:
+        return None, []
+    first_name = PureWindowsPath(tokens[0]).name.lower()
+    if first_name in ("wscript.exe", "cscript.exe", "pythonw.exe", "python.exe") and len(tokens) >= 2:
+        return Path(tokens[1]), tokens[2:]
+    return Path(tokens[0]), tokens[1:]
+
+
+def _is_startup_approved(value_name: str = RUN_VALUE_NAME) -> bool:
+    """Return False if Windows Task Manager disabled the entry under StartupApproved\\Run."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_RUN_PATH, 0, winreg.KEY_READ
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, value_name)
+            if isinstance(val, (bytes, bytearray)) and len(val) >= 1:
+                return (val[0] & 1) == 0
+            return True
+    except (FileNotFoundError, OSError):
+        return True
+
+
+def _ensure_startup_approved(value_name: str = RUN_VALUE_NAME) -> None:
+    """Clear legacy approved entry and re-enable value_name if disabled by Task Manager."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            STARTUP_APPROVED_RUN_PATH,
+            0,
+            winreg.KEY_READ | winreg.KEY_SET_VALUE,
+        ) as key:
+            try:
+                winreg.DeleteValue(key, OLD_RUN_VALUE_NAME)
+            except FileNotFoundError:
+                pass
+            try:
+                val, _ = winreg.QueryValueEx(key, value_name)
+                if isinstance(val, (bytes, bytearray)) and len(val) >= 1 and (val[0] & 1) == 1:
+                    winreg.SetValueEx(
+                        key, value_name, 0, winreg.REG_BINARY, _STARTUP_APPROVED_ENABLED_BYTES
+                    )
+            except FileNotFoundError:
+                pass
+    except (FileNotFoundError, OSError):
+        pass
+
+
+def _cleanup_startup_approved() -> None:
+    """Remove current and legacy entries under StartupApproved\\Run."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_RUN_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            for name in (RUN_VALUE_NAME, OLD_RUN_VALUE_NAME):
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+    except (FileNotFoundError, OSError):
+        pass
+
+
+def is_startup_enabled(expected_target: str | Path | None = None) -> bool:
+    """Return True if the exact startup target is registered, exists, and is approved by Windows."""
     if not _IS_WINDOWS:
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_READ) as key:
-            for name in (RUN_VALUE_NAME, OLD_RUN_VALUE_NAME):
-                try:
-                    val, _ = winreg.QueryValueEx(key, name)
-                    if val:
-                        return True
-                except FileNotFoundError:
-                    continue
-            return False
-    except OSError:
+            val, _ = winreg.QueryValueEx(key, RUN_VALUE_NAME)
+    except (FileNotFoundError, OSError):
         return False
+
+    if not isinstance(val, str) or not val.strip():
+        return False
+    if not _is_startup_approved(RUN_VALUE_NAME):
+        return False
+
+    registered_target, args = _extract_startup_target(val)
+    if registered_target is None or not registered_target.is_file():
+        return False
+
+    if expected_target is not None:
+        exp_path = Path(expected_target)
+        if _norm_win_path(registered_target) != _norm_win_path(exp_path):
+            return False
+        if AUTOSTART_ARG not in args:
+            return False
+        if exp_path.suffix.lower() == ".vbs":
+            tokens = _split_windows_cmdline(val)
+            if not tokens or not (
+                Path(tokens[0]).is_absolute() or PureWindowsPath(tokens[0]).is_absolute()
+            ):
+                return False
+
+    return True
 
 
 def set_startup_enabled(enabled: bool, target_path: str | Path) -> tuple[bool, str]:
     """Enable or disable automatic launch on Windows login via HKCU Run."""
     if not _IS_WINDOWS:
         return False, "Chỉ hỗ trợ trên Windows."
+
+    resolved_target: Path | None = None
+    if enabled:
+        resolved_target = Path(target_path).resolve()
+        if not resolved_target.is_file():
+            return False, f"Không tìm thấy tệp khởi chạy: {resolved_target}"
+
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
             # Always clean up the legacy key name so the app never launches twice
             try:
                 winreg.DeleteValue(key, OLD_RUN_VALUE_NAME)
             except FileNotFoundError:
                 pass
-            if enabled:
-                p = Path(target_path).resolve()
-                if p.suffix.lower() == ".vbs":
-                    cmd = f'wscript.exe "{p}"'
-                else:
-                    cmd = f'"{p}"'
+            if enabled and resolved_target is not None:
+                cmd = build_startup_command(resolved_target)
                 winreg.SetValueEx(key, RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+                _ensure_startup_approved(RUN_VALUE_NAME)
                 return True, "Đã bật tự chạy khi mở máy."
             try:
                 winreg.DeleteValue(key, RUN_VALUE_NAME)
             except FileNotFoundError:
                 pass
+            _cleanup_startup_approved()
             return True, "Đã tắt tự chạy khi mở máy."
     except OSError as exc:
         return False, f"Không cập nhật được Registry: {exc}"

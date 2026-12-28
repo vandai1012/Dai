@@ -34,10 +34,12 @@ GIRL_WEBP_PATH = CURSORS_DIR / "co_gai_dam_vang" / "animation.webp"
 
 
 def get_startup_target() -> Path:
-    """Return the executable (.exe when frozen) or launcher (.vbs in dev) for Startup."""
+    """Return the executable (.exe when frozen) or launcher (.vbs / main.py in dev) for Startup."""
     if IS_FROZEN:
         return Path(sys.executable).resolve()
-    return VBS_LAUNCHER_PATH.resolve()
+    if VBS_LAUNCHER_PATH.is_file():
+        return VBS_LAUNCHER_PATH.resolve()
+    return (PROJECT_ROOT / "app" / "main.py").resolve()
 
 
 POINTER_PRESETS: list[dict[str, str]] = [
