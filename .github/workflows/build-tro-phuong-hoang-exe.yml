@@ -43,19 +43,23 @@ jobs:
           python -c "import app.config, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
           python -B -m unittest discover -s tests -v
           python -B -c "
-          import sys
+          import tempfile
           from pathlib import Path
-          from app.win_cursor import is_startup_task_enabled, set_startup_task_enabled
+          from app.win_cursor import _run_schtasks, is_startup_task_enabled, set_startup_task_enabled
 
-          exe = Path(sys.executable).resolve()
           tn = 'TroPhuongHoang_CITest'
-          try:
-              ok = set_startup_task_enabled(True, exe, task_name=tn)
-              assert ok, 'Failed to create Task Scheduler XML logon task'
-              assert is_startup_task_enabled(exe, task_name=tn), 'Task Scheduler query verification failed'
-              print('Task Scheduler LogonTrigger XML smoke test OK')
-          finally:
-              set_startup_task_enabled(False, task_name=tn)
+          with tempfile.TemporaryDirectory() as td:
+              exe = Path(td) / 'TroPhuongHoang.exe'
+              exe.write_bytes(b'MZ')
+              try:
+                  ok = set_startup_task_enabled(True, exe, task_name=tn)
+                  assert ok, 'Failed to create Task Scheduler XML logon task'
+                  if not is_startup_task_enabled(exe, task_name=tn):
+                      q_ok, q_out = _run_schtasks(['/Query', '/TN', tn, '/XML'])
+                      raise AssertionError(f'Task Scheduler query verification failed (q_ok={q_ok}): {q_out!r}')
+                  print('Task Scheduler LogonTrigger XML smoke test OK')
+              finally:
+                  set_startup_task_enabled(False, task_name=tn)
           "
 
       - name: Build installer and portable executable
