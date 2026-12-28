@@ -7,7 +7,7 @@ Phần mềm nhỏ xinh đổi con trỏ chuột Windows thành **Phượng hoà
 - Chạy bộ cài → **tự cài một mạch vào ổ C** (`%LOCALAPPDATA%\Programs\TroPhuongHoang`, không cần bấm Next/Install/Finish, không cần quyền Admin), **tự tạo biểu tượng `Trỏ phượng hoàng` (icon Phượng hoàng 1) ngay trên Desktop**, tự chạy cùng Windows và tự mở phần mềm ngay khi cài xong.
 - Đóng gói lại bất cứ lúc nào bằng lệnh:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File build\build_all.ps1
+  powershell -ExecutionPolicy Bypass -File installer\build_all.ps1
   ```
 
 ## 2. Chạy từ mã nguồn (dành cho nhà phát triển)

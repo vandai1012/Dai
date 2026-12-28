@@ -1,0 +1,75 @@
+name: Build TroPhuongHoang (.exe)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "tro-phuong-hoang/**"
+      - ".github/workflows/build-tro-phuong-hoang-exe.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "tro-phuong-hoang/**"
+      - ".github/workflows/build-tro-phuong-hoang-exe.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: tro-phuong-hoang
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Smoke-test Windows imports
+        run: python -c "import app.config, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
+
+      - name: Build installer and portable executable
+        run: powershell -ExecutionPolicy Bypass -File installer\build_all.ps1
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TroPhuongHoang-Windows-Release
+          path: |
+            tro-phuong-hoang/release/Cai_Dat_Tro_Phuong_Hoang.exe
+            tro-phuong-hoang/release/TroPhuongHoang.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (TroPhuongHoang v1.1.0)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "tro-phuong-hoang-v1.1.0"
+          $installer = "release\Cai_Dat_Tro_Phuong_Hoang.exe"
+          $portable = "release\TroPhuongHoang.exe"
+          if (-not (Test-Path $installer)) { throw "Missing $installer" }
+          if (-not (Test-Path $portable)) { throw "Missing $portable" }
+          $ErrorActionPreference = "Continue"
+          gh release view $tag 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
+            gh release upload $tag $installer $portable --clobber
+          } else {
+            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.0 (Windows Installer & Portable)" --notes "Bản cập nhật sửa triệt để lỗi tự chạy khi mở máy tính trên Windows: kiểm tra chính xác đường dẫn và cờ --autostart, dùng CreateKeyEx, xử lý StartupApproved\Run, thử lại hiển thị biểu tượng khay hệ thống khi taskbar chưa sẵn sàng, tự áp lại con trỏ sau khi vào Desktop và sửa trình khởi chạy Chay_Chuot_Dong.vbs. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
+          }
