@@ -150,12 +150,56 @@ class ExtendedCursorPersistenceTests(unittest.TestCase):
                 (win_cursor.SPI_SETCURSORS, 0, None, win_cursor.SPIF_SENDCHANGE),
                 self.fake_user32.spi_calls,
             )
-            win_cursor._apply_live_cursor.assert_called_once_with(staged, 48)
+            win_cursor._apply_live_cursor.assert_not_called()
 
             backup = json.loads((self.data_dir / "backup_cursors.json").read_text(encoding="utf-8"))
             self.assertEqual(backup["CursorBaseSize"]["value"], 32)
             self.assertEqual(backup[win_cursor.BACKUP_ACCESSIBILITY_KEY]["value"], 1)
-            self.assertTrue(win_cursor.is_extended_cursor_size_persisted(48))
+            self.assertTrue(win_cursor.is_extended_cursor_size_persisted(48, self.src_cur))
+
+    def test_apply_falls_back_to_live_cursor_when_spi_fails(self) -> None:
+        fake_reg = _FakeWinreg({win_cursor.CURSORS_REG_PATH: {}})
+
+        class _FailingBaseUser32(_FakeUser32):
+            def SystemParametersInfoW(self, action: int, ui_param: int, pv_param, f_win_ini: int) -> bool:
+                super().SystemParametersInfoW(action, ui_param, pv_param, f_win_ini)
+                return action != win_cursor.SPI_SETCURSORBASE
+
+        failing_user32 = _FailingBaseUser32()
+        with mock.patch.multiple(
+            win_cursor,
+            create=True,
+            winreg=fake_reg,
+            _IS_WINDOWS=True,
+            _user32=failing_user32,
+            _get_user_data_dir=lambda: self.data_dir,
+            _apply_live_cursor=mock.Mock(return_value=(True, "")),
+        ):
+            ok, _msg = win_cursor.apply_extended_persistent_cursor(self.src_cur, 48)
+            self.assertTrue(ok)
+            staged = self.data_dir / "active" / "extended_48.cur"
+            win_cursor._apply_live_cursor.assert_called_once_with(staged, 48)
+
+    def test_is_extended_cursor_size_persisted_detects_stale_staged_cur(self) -> None:
+        staged = self.data_dir / "active" / "extended_48.cur"
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(b"\x00\x00\x02\x00\x01\x00OLD")
+        fake_reg = _FakeWinreg(
+            {
+                win_cursor.CURSORS_REG_PATH: {
+                    "Arrow": (str(staged), _FakeWinreg.REG_SZ),
+                    "CursorBaseSize": (48, _FakeWinreg.REG_DWORD),
+                },
+                win_cursor.ACCESSIBILITY_REG_PATH: {
+                    win_cursor.ACCESSIBILITY_CURSOR_SIZE_VALUE: (2, _FakeWinreg.REG_DWORD)
+                },
+            }
+        )
+        with self._patch_env(fake_reg):
+            self.assertFalse(win_cursor.is_extended_cursor_size_persisted(48, self.src_cur))
+            ok, _msg = win_cursor.apply_extended_persistent_cursor(self.src_cur, 48)
+            self.assertTrue(ok)
+            self.assertTrue(win_cursor.is_extended_cursor_size_persisted(48, self.src_cur))
 
     def test_backup_merges_missing_size_keys_into_legacy_backup(self) -> None:
         backup_path = self.data_dir / "backup_cursors.json"

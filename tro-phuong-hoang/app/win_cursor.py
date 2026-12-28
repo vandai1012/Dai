@@ -6,12 +6,21 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import os
 import shutil
 import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from PIL import Image
+
+from .cur_codec import (
+    decode_cur_entry_to_rgba,
+    encode_single_cur_dib,
+    parse_cur_entries,
+)
 
 try:
     import winreg
@@ -113,9 +122,6 @@ if _IS_WINDOWS:
     _user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
     _user32.LoadImageW.restype = wt.HANDLE
 
-    _user32.CopyImage.argtypes = [wt.HANDLE, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
-    _user32.CopyImage.restype = wt.HANDLE
-
     _user32.SetSystemCursor.argtypes = [wt.HANDLE, wt.DWORD]
     _user32.SetSystemCursor.restype = wt.BOOL
 
@@ -173,24 +179,90 @@ def verify_cur_loadable_at_size(cur_path: str | Path, size_px: int) -> tuple[boo
         _user32.DestroyCursor(handle)
 
 
-def _apply_live_cursor(cur_path: Path, size_px: int) -> tuple[bool, str]:
-    """Apply a .cur temporarily to OCR_NORMAL and OCR_HAND via SetSystemCursor."""
-    h_src = _user32.LoadImageW(None, str(cur_path), IMAGE_CURSOR, size_px, size_px, LR_LOADFROMFILE)
-    if not h_src:
-        err = ctypes.get_last_error()
-        return False, f"Windows không nạp được file trỏ chuột (mã lỗi {err})."
+def _apply_live_cursor(cur_path: Path, size_px: int = 0) -> tuple[bool, str]:
+    """Apply a .cur temporarily to OCR_NORMAL and OCR_HAND directly via LoadImageW (no CopyImage)."""
+    req = max(0, int(size_px))
+    for ocr_id in (OCR_NORMAL, OCR_HAND):
+        h_cur = _user32.LoadImageW(None, str(cur_path), IMAGE_CURSOR, req, req, LR_LOADFROMFILE)
+        if not h_cur:
+            err = ctypes.get_last_error()
+            return False, f"Windows không nạp được file trỏ chuột (mã lỗi {err})."
+        if not _user32.SetSystemCursor(h_cur, ocr_id):
+            _user32.DestroyCursor(h_cur)
+            err = ctypes.get_last_error()
+            return False, f"Không đặt được chuột hệ thống (mã lỗi {err})."
+    return True, ""
+
+
+def render_hero_cursor_for_size(
+    cur_path: str | Path,
+    size_px: int,
+    cache_dir: Path | None = None,
+) -> Path:
+    """Render a hero pointer .cur at exact size_px via Pillow Lanczos into a cached 32-bit BGRA DIB .cur."""
+    src_cur = Path(cur_path).resolve()
+    sz = int(max(48, min(240, int(size_px))))
+
+    src_bytes = src_cur.read_bytes()
+    entries = parse_cur_entries(src_bytes)
+    ref = max(entries, key=lambda e: e.width * e.height)
+
+    src_stat = src_cur.stat()
+    master_path = src_cur.with_name("master.png")
+    use_master = master_path.is_file() and ref.width == 256 and ref.height == 256
+    if use_master:
+        master_stat = master_path.stat()
+        master_sig = f"{master_stat.st_size}:{master_stat.st_mtime_ns}"
+    else:
+        master_sig = ""
+
+    raw_key = f"{src_cur}|{src_stat.st_size}|{src_stat.st_mtime_ns}|{master_sig}|{sz}|lanczos-v1"
+    digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
+
+    target_dir = cache_dir if cache_dir is not None else (_get_user_data_dir() / "cache")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cached_path = target_dir / f"hero_{src_cur.parent.name}_{sz}_{digest}.cur"
+    if cached_path.is_file() and cached_path.stat().st_size > 62:
+        return cached_path
+
+    if use_master:
+        with Image.open(master_path) as raw_master:
+            master = raw_master.convert("RGBA")
+        mw, mh = master.size
+        pad = max(1, round(mw * 3 / 250))
+        canvas_dim = max(mw + 2 * pad, mh + 2 * pad)
+        canvas = Image.new("RGBA", (canvas_dim, canvas_dim), (0, 0, 0, 0))
+        canvas.paste(master, (pad, pad))
+        resized = canvas.resize((sz, sz), Image.Resampling.LANCZOS)
+    else:
+        img = decode_cur_entry_to_rgba(ref)
+        resized = img if img.size == (sz, sz) else img.resize((sz, sz), Image.Resampling.LANCZOS)
+
+    hx = max(0, min(sz - 1, round(ref.hotspot_x * sz / ref.width)))
+    hy = max(0, min(sz - 1, round(ref.hotspot_y * sz / ref.height)))
+    cur_data = encode_single_cur_dib(resized, hotspot_x=hx, hotspot_y=hy)
+
+    tmp_path = target_dir / f".{cached_path.stem}.{os.getpid()}.tmp"
     try:
-        for ocr_id in (OCR_NORMAL, OCR_HAND):
-            h_copy = _user32.CopyImage(h_src, IMAGE_CURSOR, 0, 0, 0)
-            if not h_copy:
-                return False, "Không thể sao chép con trỏ chuột."
-            if not _user32.SetSystemCursor(h_copy, ocr_id):
-                _user32.DestroyCursor(h_copy)
-                err = ctypes.get_last_error()
-                return False, f"Không đặt được chuột hệ thống (mã lỗi {err})."
-        return True, ""
+        tmp_path.write_bytes(cur_data)
+        tmp_path.replace(cached_path)
     finally:
-        _user32.DestroyCursor(h_src)
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    cur_files = [p for p in target_dir.glob("*.cur") if p != cached_path]
+    if len(cur_files) + 1 > 48:
+        cur_files.sort(key=lambda p: p.stat().st_mtime)
+        for old in cur_files[: len(cur_files) + 1 - 48]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    return cached_path
 
 
 def apply_phoenix_cursor(cur_path: str | Path, size_px: int = 90) -> tuple[bool, str]:
@@ -202,7 +274,11 @@ def apply_phoenix_cursor(cur_path: str | Path, size_px: int = 90) -> tuple[bool,
         return False, f"Không tìm thấy file trỏ chuột: {p}"
 
     sz = int(max(48, min(240, int(size_px))))
-    ok, err_msg = _apply_live_cursor(p, sz)
+    try:
+        rendered = render_hero_cursor_for_size(p, sz)
+        ok, err_msg = _apply_live_cursor(rendered, 0)
+    except Exception:
+        ok, err_msg = _apply_live_cursor(p, sz)
     if not ok:
         return False, err_msg
     return True, f"Đã bật trỏ chuột ({sz} px)!"
@@ -319,8 +395,23 @@ def _backup_registry_once() -> Path:
     return backup_path
 
 
-def is_extended_cursor_size_persisted(size_px: int = 48) -> bool:
-    """Return True if CursorBaseSize, Arrow path, and Accessibility CursorSize match size_px."""
+def _files_identical(path_a: Path, path_b: Path) -> bool:
+    """Return True if both files exist and contain identical bytes."""
+    try:
+        if not path_a.is_file() or not path_b.is_file():
+            return False
+        if path_a.stat().st_size != path_b.stat().st_size:
+            return False
+        return path_a.read_bytes() == path_b.read_bytes()
+    except OSError:
+        return False
+
+
+def is_extended_cursor_size_persisted(
+    size_px: int = 48,
+    expected_src: str | Path | None = None,
+) -> bool:
+    """Return True if CursorBaseSize, Arrow path (and optional bytes), and Accessibility CursorSize match size_px."""
     if not _IS_WINDOWS:
         return False
     sz = int(size_px)
@@ -331,8 +422,15 @@ def is_extended_cursor_size_persisted(size_px: int = 48) -> bool:
             arrow_val, _ = winreg.QueryValueEx(key, "Arrow")
         if isinstance(base_val, bool) or int(base_val) != sz:
             return False
-        if not isinstance(arrow_val, str) or not arrow_val.strip() or not Path(arrow_val).is_file():
+        if not isinstance(arrow_val, str) or not arrow_val.strip():
             return False
+        arrow_path = Path(arrow_val)
+        if not arrow_path.is_file():
+            return False
+        if expected_src is not None:
+            src_path = Path(expected_src).resolve()
+            if not src_path.is_file() or not _files_identical(arrow_path, src_path):
+                return False
 
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_READ
@@ -360,7 +458,17 @@ def apply_extended_persistent_cursor(cur_path: str | Path, size_px: int = 48) ->
         active_dir = _get_user_data_dir() / "active"
         active_dir.mkdir(parents=True, exist_ok=True)
         staged = active_dir / f"extended_{sz}.cur"
-        shutil.copy2(src, staged)
+        tmp_staged = staged.with_suffix(".tmp")
+        try:
+            shutil.copy2(src, tmp_staged)
+            os.replace(tmp_staged, staged)
+        except OSError:
+            if tmp_staged.exists():
+                try:
+                    tmp_staged.unlink()
+                except OSError:
+                    pass
+            shutil.copy2(src, staged)
 
         with winreg.CreateKeyEx(
             winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE
@@ -375,11 +483,12 @@ def apply_extended_persistent_cursor(cur_path: str | Path, size_px: int = 48) ->
         ) as acc_key:
             winreg.SetValueEx(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE, 0, winreg.REG_DWORD, acc_level)
 
-        _set_windows_cursor_base_size(sz, persist=True)
-        _reload_cursors_from_registry()
-        ok, err_msg = _apply_live_cursor(staged, sz)
-        if not ok:
-            return False, err_msg
+        base_ok = _set_windows_cursor_base_size(sz, persist=True)
+        reload_ok = _reload_cursors_from_registry()
+        if not (base_ok and reload_ok):
+            ok, err_msg = _apply_live_cursor(staged, sz)
+            if not ok:
+                return False, err_msg
         return True, f"Đã lưu trỏ mở rộng ({sz} px) vĩnh viễn!"
     except Exception as exc:
         return False, f"Không thể lưu trỏ mở rộng: {exc}"

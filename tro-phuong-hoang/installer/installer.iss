@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{8D6B4A2F-5C91-4E37-A1B2-9F0E2D4C6A11}
 AppName=Trỏ phượng hoàng
-AppVersion=1.1.1
+AppVersion=1.1.2
 DefaultDirName={localappdata}\Programs\TroPhuongHoang
 DefaultGroupName=Trỏ phượng hoàng
 PrivilegesRequired=lowest

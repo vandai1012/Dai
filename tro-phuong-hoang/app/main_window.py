@@ -64,7 +64,6 @@ from .config import (
 )
 from .overlay import CursorOverlay, load_webp_frames
 from .win_cursor import (
-    apply_extended_live_size,
     apply_extended_persistent_cursor,
     apply_phoenix_cursor,
     is_extended_cursor_size_persisted,
@@ -1010,11 +1009,15 @@ class MainWindow(QMainWindow):
             self._enable_phoenix_cursor(silent=False)
         else:
             if self._allow_system_cursor:
-                # Reloads from Registry, then re-enforces exact 48px if an extended cursor is active
+                # Reload DPI-aware Registry cursor; refresh staged file if upgraded/missing
                 restore_system_cursors()
                 ext_id = self.cfg.get("extended_active_id")
                 if ext_id:
-                    apply_extended_live_size(get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE)
+                    cur_path = get_extended_paths(ext_id)["cur"]
+                    if cur_path.is_file() and not is_extended_cursor_size_persisted(
+                        EXTENDED_DEFAULT_SIZE, cur_path
+                    ):
+                        apply_extended_persistent_cursor(cur_path, EXTENDED_DEFAULT_SIZE)
             self._phoenix_applied = False
 
     def _on_girl_toggled(self, checked: bool) -> None:
@@ -1085,10 +1088,10 @@ class MainWindow(QMainWindow):
         cur_path = get_extended_paths(cursor_id)["cur"]
         if not cur_path.is_file():
             return
-        if not is_extended_cursor_size_persisted(EXTENDED_DEFAULT_SIZE):
+        if not is_extended_cursor_size_persisted(EXTENDED_DEFAULT_SIZE, cur_path):
             apply_extended_persistent_cursor(cur_path, EXTENDED_DEFAULT_SIZE)
         else:
-            apply_extended_live_size(cur_path, EXTENDED_DEFAULT_SIZE)
+            restore_system_cursors()
 
     def _schedule_autostart_reapply(self) -> None:
         for delay_ms in (3000, 8000):
@@ -1107,7 +1110,7 @@ class MainWindow(QMainWindow):
         else:
             ext_id = self.cfg.get("extended_active_id")
             if ext_id:
-                apply_extended_live_size(get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE)
+                self._sync_extended_cursor_on_startup(ext_id)
         if self.cfg["girl_enabled"]:
             self.overlay.start()
         self._ensure_tray_visible()
@@ -1174,11 +1177,15 @@ class MainWindow(QMainWindow):
         self.overlay.close()
         self.overlay.deleteLater()
         if self._allow_system_cursor and (self._phoenix_applied or self.cfg["phoenix_enabled"]):
-            # Reloads from Registry, then re-enforces exact 48px if an extended cursor is active
+            # Reload DPI-aware Registry cursor; refresh staged file if upgraded/missing
             restore_system_cursors()
             ext_id = self.cfg.get("extended_active_id")
             if ext_id:
-                apply_extended_live_size(get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE)
+                cur_path = get_extended_paths(ext_id)["cur"]
+                if cur_path.is_file() and not is_extended_cursor_size_persisted(
+                    EXTENDED_DEFAULT_SIZE, cur_path
+                ):
+                    apply_extended_persistent_cursor(cur_path, EXTENDED_DEFAULT_SIZE)
             self._phoenix_applied = False
         save_config(self.cfg)
         self.tray_icon.hide()
