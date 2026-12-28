@@ -38,33 +38,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Smoke-test Windows imports, unit tests, and LoadImageW cursors
-        run: |
-          python -c "import app.config, app.cur_codec, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
-          python -B -m unittest discover -s tests -v
-          python -B -c "
-          from pathlib import Path
-          import tempfile
-          from app.cur_codec import EXTENDED_HIDPI_SIZES
-          from app.win_cursor import render_hero_cursor_for_size, verify_cur_loadable_at_size
-
-          ext_files = sorted(Path('assets/extended_cursors/cursors').glob('*.cur'))
-          assert len(ext_files) == 15, f'Expected 15 extended cursors, got {len(ext_files)}'
-          for f in ext_files:
-              for sz in EXTENDED_HIDPI_SIZES:
-                  ok, w, h = verify_cur_loadable_at_size(f, sz)
-                  assert ok and w == sz and h == sz, f'Failed {f.name}@{sz}: ok={ok} got={w}x{h}'
-          print(f'Verified {len(ext_files)}x{len(EXTENDED_HIDPI_SIZES)} extended cursor layers via LoadImageW')
-
-          with tempfile.TemporaryDirectory() as td:
-              cache = Path(td)
-              for slug in ('phuong_hoang_3', 'phuong_hoang_2', 'rong_1'):
-                  src = Path('assets/pointers') / slug / 'cursor_256.cur'
-                  out = render_hero_cursor_for_size(src, 90, cache_dir=cache)
-                  ok, w, h = verify_cur_loadable_at_size(out, 0)
-                  assert ok and w == 90 and h == 90, f'Failed hero {slug}@90: ok={ok} got={w}x{h}'
-          print('Verified 3 Lanczos hero pointers at 90px via LoadImageW')
-          "
+      - name: Smoke-test Windows imports
+        run: python -c "import app.config, app.win_cursor, app.overlay, app.main_window, app.main; print('Imports OK')"
 
       - name: Build installer and portable executable
         run: powershell -ExecutionPolicy Bypass -File installer\build_all.ps1
@@ -78,13 +53,13 @@ jobs:
             tro-phuong-hoang/release/TroPhuongHoang.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release (TroPhuongHoang v1.1.2)
+      - name: Publish GitHub Release (TroPhuongHoang v1.1.0)
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "tro-phuong-hoang-v1.1.2"
+          $tag = "tro-phuong-hoang-v1.1.0"
           $installer = "release\Cai_Dat_Tro_Phuong_Hoang.exe"
           $portable = "release\TroPhuongHoang.exe"
           if (-not (Test-Path $installer)) { throw "Missing $installer" }
@@ -96,5 +71,5 @@ jobs:
           if ($exists) {
             gh release upload $tag $installer $portable --clobber
           } else {
-            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.2 (Windows Installer & Portable)" --notes "Bản cập nhật nâng cấp toàn bộ độ nét trỏ chuột: (1) Tạo lại 15 mẫu trỏ mở rộng dạng đa độ phân giải HiDPI gồm 12 lớp (32, 48, 60, 64, 72, 84, 96, 120, 128, 144, 192, 256 px) từ bản gốc 512×512 để sắc nét ở mọi mức DPI 100%–300%; (2) Vẽ lại 3 trỏ chính (Phượng hoàng 1, Phượng hoàng 2, Rồng) bằng Pillow Lanczos đúng tỷ lệ 1:1 kèm cache; (3) Loại bỏ lỗi vỡ hình do CopyImage(..., 0, 0, 0) và ngừng ghi đè 48×48 cứng sau khi đã nạp CursorBaseSize; (4) Tự động làm mới file trỏ lưu tạm khi nâng cấp từ v1.1.1. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
+            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.0 (Windows Installer & Portable)" --notes "Bản cập nhật sửa triệt để lỗi tự chạy khi mở máy tính trên Windows: kiểm tra chính xác đường dẫn và cờ --autostart, dùng CreateKeyEx, xử lý StartupApproved\Run, thử lại hiển thị biểu tượng khay hệ thống khi taskbar chưa sẵn sàng, tự áp lại con trỏ sau khi vào Desktop và sửa trình khởi chạy Chay_Chuot_Dong.vbs. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
           }

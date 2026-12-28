@@ -57,7 +57,6 @@ a = Analysis(
     datas=_collect_runtime_datas(),
     hiddenimports=[
         "app.config",
-        "app.cur_codec",
         "app.main_window",
         "app.overlay",
         "app.win_cursor",
