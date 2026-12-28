@@ -1,0 +1,17 @@
+{
+  "slug": "co_gai_dam_vang",
+  "name": "Cô gái đầm vàng nhảy",
+  "frame_count": 227,
+  "ani_frame_count": 80,
+  "avg_duration_ms": 63,
+  "width": 345,
+  "height": 600,
+  "hotspot_ratio": [
+    0.5,
+    0.08
+  ],
+  "bg_mode_detected": "green",
+  "source_file": "C:\\2. Software\\chuot mt\\assets\\anh mau\\anime_dance_green_3b5753df.gif",
+  "upscaled_model": "realesr-animevideov3_fp32",
+  "trimmed_start_ms": 810
+}
