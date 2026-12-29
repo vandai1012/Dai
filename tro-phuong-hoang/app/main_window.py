@@ -69,8 +69,10 @@ from .win_cursor import (
     apply_extended_live_size,
     apply_extended_persistent_cursor,
     apply_phoenix_cursor,
+    cleanup_legacy_cursor_base_size_if_needed,
     is_startup_enabled,
     is_startup_task_enabled,
+    refresh_staged_extended_cursor_if_stale,
     restore_extended_cursor_default,
     restore_system_cursors,
     set_startup_enabled,
@@ -350,16 +352,23 @@ class MainWindow(QMainWindow):
 
         self.cfg: dict[str, Any] = load_config()
 
-        # Apply active system cursor immediately before UI build or image decoding
+        # Clean up any leftover v1.1.1/v1.1.2 CursorBaseSize/Accessibility/cache state,
+        # then apply active system cursor immediately before UI build or image decoding
         if self._allow_system_cursor:
+            cleanup_legacy_cursor_base_size_if_needed()
+            ext_id = self.cfg.get("extended_active_id")
+            if ext_id:
+                refresh_staged_extended_cursor_if_stale(
+                    get_extended_paths(ext_id)["cur"],
+                    EXTENDED_DEFAULT_SIZE,
+                    reload_registry=not self.cfg["phoenix_enabled"],
+                )
             if self.cfg["phoenix_enabled"]:
                 self._enable_phoenix_cursor(silent=True)
-            else:
-                ext_id = self.cfg.get("extended_active_id")
-                if ext_id:
-                    apply_extended_live_size(
-                        get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE
-                    )
+            elif ext_id:
+                apply_extended_live_size(
+                    get_extended_paths(ext_id)["cur"], EXTENDED_DEFAULT_SIZE
+                )
 
         self._tray_retry_timer = QTimer(self)
         self._tray_retry_timer.setInterval(1500)

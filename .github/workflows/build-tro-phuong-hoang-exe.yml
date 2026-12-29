@@ -74,13 +74,13 @@ jobs:
             tro-phuong-hoang/release/TroPhuongHoang.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release (TroPhuongHoang v1.1.3)
+      - name: Publish GitHub Release (TroPhuongHoang v1.1.4)
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "tro-phuong-hoang-v1.1.3"
+          $tag = "tro-phuong-hoang-v1.1.4"
           $installer = "release\Cai_Dat_Tro_Phuong_Hoang.exe"
           $portable = "release\TroPhuongHoang.exe"
           if (-not (Test-Path $installer)) { throw "Missing $installer" }
@@ -92,5 +92,5 @@ jobs:
           if ($exists) {
             gh release upload $tag $installer $portable --clobber
           } else {
-            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.3 (Windows Installer & Portable)" --notes "Bản tối ưu tốc độ khởi động trên nền v1.1.0 (giữ nguyên toàn bộ hình ảnh và hành vi trỏ chuột của v1.1.0): (1) Áp trỏ chuột ngay lập tức khi phần mềm khởi chạy; (2) Giải mã WebP cô gái 1 lần duy nhất ở luồng nền (không giải mã 2 lần và không chặn khay hệ thống); (3) Chỉ nạp ảnh giao diện và dựng khung preview khi mở cửa sổ, tắt timer preview khi thu gọn xuống khay; (4) Hỗ trợ thêm tác vụ Task Scheduler LogonTrigger (không cần quyền admin) để bỏ qua độ trễ ~10 giây của Registry Run khi mở máy. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
+            gh release create $tag $installer $portable --title "Trỏ Phượng Hoàng v1.1.4 (Windows Installer & Portable)" --notes "Bản sửa lỗi giảm độ phân giải trỏ chuột còn sót khi nâng cấp từ v1.1.1/v1.1.2 (giữ nguyên toàn bộ hình ảnh nét của v1.1.0 và tối ưu khởi động nhanh của v1.1.3): (1) Tự động dọn thiết lập CursorBaseSize = 48 / Accessibility\CursorSize = 2, file active\extended_48.cur cũ và thư mục cache\ còn sót từ v1.1.1/v1.1.2 ngay lần mở đầu tiên; (2) Bỏ CopyImage trong _apply_live_cursor (dùng trực tiếp LoadImageW) để tránh lỗi Win32 làm giảm độ phân giải trỏ chuột; (3) Giữ nguyên hình ảnh trỏ chuột nét của v1.1.0 và tốc độ khởi động nhanh của v1.1.3. Tải Cai_Dat_Tro_Phuong_Hoang.exe để cài đặt 1 chạm hoặc TroPhuongHoang.exe để chạy trực tiếp."
           }

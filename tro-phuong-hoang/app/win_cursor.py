@@ -34,11 +34,18 @@ OCR_NORMAL = 32512
 OCR_HAND = 32649
 
 SPI_SETCURSORS = 0x0057
+SPI_SETCURSORBASE = 0x2029
 SPIF_UPDATEINIFILE = 0x01
 SPIF_SENDCHANGE = 0x02
 SPIF_PERSIST_FLAGS = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
 
 CURSORS_REG_PATH = r"Control Panel\Cursors"
+DEFAULT_CURSOR_BASE_SIZE = 32
+ACCESSIBILITY_REG_PATH = r"Software\Microsoft\Accessibility"
+ACCESSIBILITY_CURSOR_SIZE_VALUE = "CursorSize"
+LEGACY_BACKUP_CURSOR_BASE_KEY = "CursorBaseSize"
+LEGACY_BACKUP_ACCESSIBILITY_KEY = "_accessibility_cursor_size"
+LEGACY_CLEANUP_MARKER = ".legacy_cursor_base_cleaned"
 BACKUP_REG_NAMES: tuple[str, ...] = ("Arrow", "Hand", "AppStarting", "", "Scheme Source")
 
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -105,9 +112,6 @@ if _IS_WINDOWS:
     _user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
     _user32.LoadImageW.restype = wt.HANDLE
 
-    _user32.CopyImage.argtypes = [wt.HANDLE, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
-    _user32.CopyImage.restype = wt.HANDLE
-
     _user32.SetSystemCursor.argtypes = [wt.HANDLE, wt.DWORD]
     _user32.SetSystemCursor.restype = wt.BOOL
 
@@ -166,23 +170,18 @@ def verify_cur_loadable_at_size(cur_path: str | Path, size_px: int) -> tuple[boo
 
 
 def _apply_live_cursor(cur_path: Path, size_px: int) -> tuple[bool, str]:
-    """Apply a .cur temporarily to OCR_NORMAL and OCR_HAND via SetSystemCursor."""
-    h_src = _user32.LoadImageW(None, str(cur_path), IMAGE_CURSOR, size_px, size_px, LR_LOADFROMFILE)
-    if not h_src:
-        err = ctypes.get_last_error()
-        return False, f"Windows không nạp được file trỏ chuột (mã lỗi {err})."
-    try:
-        for ocr_id in (OCR_NORMAL, OCR_HAND):
-            h_copy = _user32.CopyImage(h_src, IMAGE_CURSOR, 0, 0, 0)
-            if not h_copy:
-                return False, "Không thể sao chép con trỏ chuột."
-            if not _user32.SetSystemCursor(h_copy, ocr_id):
-                _user32.DestroyCursor(h_copy)
-                err = ctypes.get_last_error()
-                return False, f"Không đặt được chuột hệ thống (mã lỗi {err})."
-        return True, ""
-    finally:
-        _user32.DestroyCursor(h_src)
+    """Apply a .cur temporarily to OCR_NORMAL and OCR_HAND directly via LoadImageW (no CopyImage)."""
+    req = max(0, int(size_px))
+    for ocr_id in (OCR_NORMAL, OCR_HAND):
+        h_cur = _user32.LoadImageW(None, str(cur_path), IMAGE_CURSOR, req, req, LR_LOADFROMFILE)
+        if not h_cur:
+            err = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+            return False, f"Windows không nạp được file trỏ chuột (mã lỗi {err})."
+        if not _user32.SetSystemCursor(h_cur, ocr_id):
+            _user32.DestroyCursor(h_cur)
+            err = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+            return False, f"Không đặt được chuột hệ thống (mã lỗi {err})."
+    return True, ""
 
 
 def apply_phoenix_cursor(cur_path: str | Path, size_px: int = 90) -> tuple[bool, str]:
@@ -228,6 +227,290 @@ def restore_system_cursors() -> bool:
         return False
 
 
+def _cursor_px_to_accessibility_level(size_px: int) -> int:
+    """Map Windows cursor pixel base size to Settings Accessibility slider level (1..15)."""
+    return max(1, min(15, int(round((int(size_px) - 16) / 16))))
+
+
+def _set_windows_cursor_base_size(size_px: int, *, persist: bool = True) -> bool:
+    """Apply Windows cursor base size via SPI_SETCURSORBASE (0x2029)."""
+    if not _IS_WINDOWS:
+        return False
+    flags = SPIF_PERSIST_FLAGS if persist else SPIF_SENDCHANGE
+    try:
+        return bool(
+            _user32.SystemParametersInfoW(
+                SPI_SETCURSORBASE, 0, ctypes.c_void_p(int(size_px)), flags
+            )
+        )
+    except Exception:
+        return False
+
+
+def _files_identical(path_a: Path, path_b: Path) -> bool:
+    """Return True if both files exist and contain identical bytes."""
+    try:
+        if not path_a.is_file() or not path_b.is_file():
+            return False
+        if path_a.stat().st_size != path_b.stat().st_size:
+            return False
+        return path_a.read_bytes() == path_b.read_bytes()
+    except OSError:
+        return False
+
+
+def _copy_file_atomic(src: Path, dst: Path) -> None:
+    """Atomically copy src to dst via a sibling .tmp file, falling back to shutil.copy2."""
+    tmp = dst.with_suffix(".tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        shutil.copy2(src, dst)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write UTF-8 JSON to path via a sibling temp file."""
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    tmp = path.with_suffix(f"{path.suffix}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        path.write_text(text, encoding="utf-8")
+
+
+def _is_path_inside_dir(candidate: str, directory: Path) -> bool:
+    """Return True if candidate path resolves strictly inside directory."""
+    raw = candidate.strip()
+    if not raw:
+        return False
+    norm_candidate = _norm_win_path(raw)
+    norm_dir = _norm_win_path(directory)
+    prefix = norm_dir if norm_dir.endswith(os.sep) else f"{norm_dir}{os.sep}"
+    return norm_candidate.startswith(prefix)
+
+
+def cleanup_legacy_cursor_base_size_if_needed(*, reload_cursors: bool = True) -> bool:
+    """One-time cleanup of leftover v1.1.1/v1.1.2 CursorBaseSize, Accessibility, and cache artifacts."""
+    if not _IS_WINDOWS:
+        return False
+    try:
+        data_dir = _get_user_data_dir()
+        backup_path = data_dir / "backup_cursors.json"
+        cache_dir = data_dir / "cache"
+        active_dir = data_dir / "active"
+        marker_path = data_dir / LEGACY_CLEANUP_MARKER
+
+        had_legacy_cache = cache_dir.is_dir()
+        if had_legacy_cache:
+            shutil.rmtree(cache_dir, ignore_errors=True)
+
+        backup: dict[str, Any] | None = None
+        if backup_path.is_file():
+            try:
+                loaded = json.loads(backup_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    backup = loaded
+            except (OSError, json.JSONDecodeError):
+                backup = None
+
+        has_backup_legacy_keys = backup is not None and (
+            LEGACY_BACKUP_CURSOR_BASE_KEY in backup
+            or LEGACY_BACKUP_ACCESSIBILITY_KEY in backup
+        )
+        is_legacy_48_state = False
+        if not has_backup_legacy_keys and not marker_path.exists():
+            base_val: object = None
+            arrow_val: object = None
+            acc_val: object = None
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_READ
+                ) as key:
+                    try:
+                        base_val, _ = winreg.QueryValueEx(key, "CursorBaseSize")
+                    except FileNotFoundError:
+                        pass
+                    try:
+                        arrow_val, _ = winreg.QueryValueEx(key, "Arrow")
+                    except FileNotFoundError:
+                        pass
+            except (FileNotFoundError, OSError):
+                pass
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, ACCESSIBILITY_REG_PATH, 0, winreg.KEY_READ
+                ) as acc_key:
+                    try:
+                        acc_val, _ = winreg.QueryValueEx(
+                            acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE
+                        )
+                    except FileNotFoundError:
+                        pass
+            except (FileNotFoundError, OSError):
+                pass
+
+            try:
+                base_is_48 = (
+                    base_val is not None
+                    and not isinstance(base_val, bool)
+                    and int(base_val) == 48
+                )
+                acc_is_2 = (
+                    acc_val is not None
+                    and not isinstance(acc_val, bool)
+                    and int(acc_val) == 2
+                )
+            except (ValueError, TypeError):
+                base_is_48 = False
+                acc_is_2 = False
+
+            arrow_in_active = isinstance(arrow_val, str) and _is_path_inside_dir(
+                arrow_val, active_dir
+            )
+            is_legacy_48_state = base_is_48 and acc_is_2 and (
+                arrow_in_active or had_legacy_cache
+            )
+
+        if not has_backup_legacy_keys and not is_legacy_48_state:
+            return False
+
+        base_entry = backup.get(LEGACY_BACKUP_CURSOR_BASE_KEY) if backup else None
+        acc_entry = backup.get(LEGACY_BACKUP_ACCESSIBILITY_KEY) if backup else None
+
+        restore_base_px = DEFAULT_CURSOR_BASE_SIZE
+        if (
+            isinstance(base_entry, dict)
+            and base_entry.get("exists")
+            and not isinstance(base_entry.get("value"), bool)
+        ):
+            try:
+                restore_base_px = int(max(16, min(256, int(base_entry["value"]))))
+            except (ValueError, TypeError):
+                restore_base_px = DEFAULT_CURSOR_BASE_SIZE
+
+        base_should_exist = not (
+            isinstance(base_entry, dict) and not base_entry.get("exists")
+        )
+
+        # Reset in-memory cursor base size before updating/deleting the Registry value.
+        _set_windows_cursor_base_size(restore_base_px, persist=base_should_exist)
+
+        if base_should_exist:
+            reg_type = (
+                int(base_entry.get("reg_type", winreg.REG_DWORD))
+                if isinstance(base_entry, dict)
+                else winreg.REG_DWORD
+            )
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE
+            ) as key:
+                winreg.SetValueEx(key, "CursorBaseSize", 0, reg_type, restore_base_px)
+        else:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE
+                ) as key:
+                    winreg.DeleteValue(key, "CursorBaseSize")
+            except (FileNotFoundError, OSError):
+                pass
+
+        if isinstance(acc_entry, dict):
+            if acc_entry.get("exists"):
+                with winreg.CreateKeyEx(
+                    winreg.HKEY_CURRENT_USER,
+                    ACCESSIBILITY_REG_PATH,
+                    0,
+                    winreg.KEY_SET_VALUE,
+                ) as acc_key:
+                    winreg.SetValueEx(
+                        acc_key,
+                        ACCESSIBILITY_CURSOR_SIZE_VALUE,
+                        0,
+                        int(acc_entry.get("reg_type", winreg.REG_DWORD)),
+                        acc_entry["value"],
+                    )
+            else:
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_CURRENT_USER,
+                        ACCESSIBILITY_REG_PATH,
+                        0,
+                        winreg.KEY_SET_VALUE,
+                    ) as acc_key:
+                        winreg.DeleteValue(acc_key, ACCESSIBILITY_CURSOR_SIZE_VALUE)
+                except (FileNotFoundError, OSError):
+                    pass
+        else:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    ACCESSIBILITY_REG_PATH,
+                    0,
+                    winreg.KEY_SET_VALUE,
+                ) as acc_key:
+                    winreg.SetValueEx(
+                        acc_key,
+                        ACCESSIBILITY_CURSOR_SIZE_VALUE,
+                        0,
+                        winreg.REG_DWORD,
+                        _cursor_px_to_accessibility_level(restore_base_px),
+                    )
+            except (FileNotFoundError, OSError):
+                pass
+
+        if has_backup_legacy_keys and backup is not None:
+            backup.pop(LEGACY_BACKUP_CURSOR_BASE_KEY, None)
+            backup.pop(LEGACY_BACKUP_ACCESSIBILITY_KEY, None)
+            _write_json_atomic(backup_path, backup)
+        if is_legacy_48_state:
+            try:
+                marker_path.write_text("1\n", encoding="utf-8")
+            except OSError:
+                pass
+
+        if reload_cursors:
+            _reload_cursors_from_registry()
+        return True
+    except Exception:
+        return False
+
+
+def refresh_staged_extended_cursor_if_stale(
+    cur_path: str | Path,
+    size_px: int = 48,
+    *,
+    reload_registry: bool = False,
+) -> bool:
+    """Replace stale staged active\\extended_<size>.cur if it differs from the bundled .cur."""
+    if not _IS_WINDOWS:
+        return False
+    try:
+        src = Path(cur_path).resolve()
+        if not src.is_file():
+            return False
+        staged = _get_user_data_dir() / "active" / f"extended_{int(size_px)}.cur"
+        if not staged.is_file() or _files_identical(src, staged):
+            return False
+        _copy_file_atomic(src, staged)
+        if reload_registry:
+            _reload_cursors_from_registry()
+        return True
+    except OSError:
+        return False
+
+
 def _backup_registry_once() -> Path:
     """Snapshot original HKCU\\Control Panel\\Cursors values once before first persistent edit."""
     backup_path = _get_user_data_dir() / "backup_cursors.json"
@@ -260,7 +543,7 @@ def apply_extended_persistent_cursor(cur_path: str | Path, size_px: int = 48) ->
         active_dir = _get_user_data_dir() / "active"
         active_dir.mkdir(parents=True, exist_ok=True)
         staged = active_dir / f"extended_{size_px}.cur"
-        shutil.copy2(src, staged)
+        _copy_file_atomic(src, staged)
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, "Arrow", 0, winreg.REG_SZ, str(staged))
@@ -281,6 +564,7 @@ def restore_extended_cursor_default() -> tuple[bool, str]:
     if not _IS_WINDOWS:
         return False, "Tính năng này chỉ hỗ trợ Windows."
     try:
+        cleanup_legacy_cursor_base_size_if_needed(reload_cursors=False)
         backup_path = _get_user_data_dir() / "backup_cursors.json"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSORS_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
             if backup_path.is_file():

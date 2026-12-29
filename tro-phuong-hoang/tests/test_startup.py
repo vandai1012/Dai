@@ -387,14 +387,14 @@ class StartupLogicTests(unittest.TestCase):
         ):
             self.assertFalse(win_cursor.is_startup_approved())
 
-    def test_installer_iss_has_bom_crlf_v1_1_3_and_task_cleanup(self) -> None:
+    def test_installer_iss_has_bom_crlf_v1_1_4_and_task_cleanup(self) -> None:
         iss_path = PROJECT_ROOT / "installer" / "installer.iss"
         raw = iss_path.read_bytes()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "installer.iss must keep UTF-8 BOM")
         self.assertIn(b"\r\n", raw)
         self.assertEqual(raw.replace(b"\r\n", b"").count(b"\n"), 0)
         text = raw.decode("utf-8-sig")
-        self.assertIn("AppVersion=1.1.3", text)
+        self.assertIn("AppVersion=1.1.4", text)
         self.assertIn("DeleteTroPhuongHoangTask", text)
         self.assertIn('/Delete /TN ""TroPhuongHoang"" /F', text)
 
